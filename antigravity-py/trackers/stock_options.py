@@ -39,10 +39,12 @@ from trackers.nse_extra import NseExtra
 from trackers.notify import Telegram, format_alert
 from trackers.trend import TrendEngine
 from trackers import ivcalc
+from trackers.oi_base import OiBaseline
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ALERTS_PATH = os.path.join(config.DATA, "tracker_alerts.json")
 TRENDS_PATH = os.path.join(config.DATA, "tracker_trends.json")
+OIB_DIR = config.DATA                 # oi_base_<provider>.json: the feed's own previous-day OI
 HARD_CAP = 25000
 
 SETTINGS = {
@@ -480,7 +482,39 @@ class StockOptionsTracker:
         self._t_rebal = self._t_quote = self._t_master = self._t_recheck = self._t_iv = self._t_save = 0.0
         self._t_hist = self._t_ctx = 0.0
         self.sig = {}                     # symbol -> intraday stock-level signal state (OI walls, PCR, straddle, ORB)
+        self._oib = {}                    # provider name -> OiBaseline (previous-day OI from the same feed)
+        self._day, self._final = None, False
+        self._clock()
+        self._t_oib = 0.0
         self._load()
+
+    # ---------------- previous-day OI from the same feed ----------------
+    def _clock(self, n=None):
+        """Today's date and whether OI seen now counts as the day's close (15:25 IST on, or weekend)."""
+        n = n or now_ist()
+        self._day = n.strftime("%Y-%m-%d")
+        self._final = n.weekday() >= 5 or (n.hour, n.minute) >= (15, 25)
+
+    def oib(self):
+        """Baseline of the active provider (None before one is chosen)."""
+        p = self.p
+        if p is None:
+            return None
+        b = self._oib.get(p.name)
+        if b is None:
+            b = self._oib[p.name] = OiBaseline(os.path.join(OIB_DIR, f"oi_base_{p.name}.json"))
+        return b
+
+    def save_oib(self, force=False):
+        now = time.time()
+        if not force and now - self._t_oib < 300:
+            return
+        self._t_oib = now
+        for b in list(self._oib.values()):
+            try:
+                b.save()
+            except Exception as e:
+                self.stats["errors"]["oi_base"] = f"{type(e).__name__}: {e}"[:200]
 
     # ---------------- persistence ----------------
     def _load(self):
@@ -623,6 +657,7 @@ class StockOptionsTracker:
                     self.context_alerts()
             except Exception as e:
                 self.stats["errors"]["context"] = f"{type(e).__name__}: {e}"[:200]
+            self.save_oib(force=not self.active())   # every 5 min; at once when the day's session ends
             self._stop.wait(30)
 
     def choose_provider(self):
@@ -660,6 +695,7 @@ class StockOptionsTracker:
 
     def tick(self, now=None):
         now = now or time.time()
+        self._clock()
         self.news.poll_nse()
         if not self.active():
             self.stats["feed"] = "paused (outside market hours)" if setting("TRACKER_ENABLED") else "disabled"
@@ -763,6 +799,9 @@ class StockOptionsTracker:
             cur["ts"] = ts
             self.stats["ticks"] += 1
             if f.get("oi") is not None:
+                b = self.oib()
+                if b is not None:
+                    b.record(key, f["oi"], self._day, self._final)
                 ev = self.det.on_oi(key, f["oi"], ts, fm["lot"])
                 if ev:
                     ev["symbol"] = fm["symbol"]
@@ -800,6 +839,9 @@ class StockOptionsTracker:
                 self._trend_event(e, m["symbol"], m, ts)
             self._ath_check(key, m, cur, ts)
         if new_oi:
+            b = self.oib()
+            if b is not None:
+                b.record(key, oi, self._day, self._final)
             ev = self.det.on_oi(key, oi, ts, m["lot"])
             if ev:
                 put(ev)
@@ -846,6 +888,11 @@ class StockOptionsTracker:
         lv = lv if lv is not None else self.latest.get(key, {})
         if lv.get("prev_oi"):
             return lv["prev_oi"]
+        b = self._oib.get(self.p.name) if self.p is not None else None
+        if b is not None:                 # same feed's own last OI from an earlier day (never mix sources)
+            v = b.prev(key, self._day)
+            if v:
+                return v
         hc = self.hist_of(key)
         return hc.get("prev_oi") if hc else None
 
@@ -1649,6 +1696,7 @@ class StockOptionsTracker:
                 or getattr(self.providers.get("dhan_rest"), "fatal", None),
                 "dhan_rest": dict(self.providers["dhan_rest"].stats) if "dhan_rest" in self.providers else None,
                 "pro": self.pro.status() if self.pro else None,
+                "oi_base": {k: len(b) for k, b in self._oib.items()},
                 "stocks_in_master": len(self.u.stocks), "stocks_tracked": len(per),
                 "instruments_tracked": n, "instruments_live": nl, "underlyings_live": len(self.ukeys),
                 "futures_live": len(self.fut_meta),

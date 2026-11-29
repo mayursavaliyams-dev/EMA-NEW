@@ -25,6 +25,7 @@ from trackers import providers as P
 TMP = tempfile.mkdtemp()
 T.ALERTS_PATH = os.path.join(TMP, "alerts.json")          # never touch real data
 T.TRENDS_PATH = os.path.join(TMP, "trends.json")
+T.OIB_DIR = TMP
 SET = dict(T.SETTINGS, trkAlwaysOn=True)
 T.setting = lambda k: SET[k]
 IST = T.IST
@@ -697,13 +698,68 @@ def test_dhan_pro():
           len(ln) == 2 and ln[0]["sentiment"] == "POSITIVE" and ln[0]["ts"] == now.timestamp()
           and ln[1]["time"].startswith("2026-11-27T15:30") and ln[1]["sent"] == -1, f"({[(x['time'], x['sentiment']) for x in ln]})")
     p2 = DP.DhanPro(lambda: {"client_id": "1", "access_token": "t"})
-    p2._post = lambda *a, **k: live_news
+    today = datetime.now(IST)                          # inside the 36 h keep window whatever day the test runs
+    recent = json.loads(json.dumps(live_news))
+    recent["data"]["latestNews"][0]["publishDate"] = today.strftime("%Y-%m-%d")
+    recent["data"]["latestNews"][1]["publishDate"] = today.strftime("%Y-%m-%d %H:%M:%S")
+    p2._post = lambda *a, **k: recent
     p2.poll_news()
     first = {k: v["ts"] for k, v in p2.news.items()}
     time.sleep(0.01)
     p2.poll_news()
     check("pro news (live shape): same headline on the next poll keeps one entry and its first-seen time",
           len(p2.news) == 2 and {k: v["ts"] for k, v in p2.news.items()} == first)
+
+
+def test_oi_baseline():
+    """Previous-day OI comes from the same feed (Dhan), not NSE bhavcopy, so the first tick of the
+    day never shows a fake build-up (DP545, 28-11: HDFCBANK Dec FUT Dhan 246,262,250 vs bhavcopy
+    235,474,200 = +4.6%)."""
+    from trackers.oi_base import OiBaseline
+
+    class FakeHist:                                   # bhavcopy says something different
+        loaded_at, status = 1, "fake"
+
+        def contract(self, tok):
+            return {"prev_oi": 235_474_200}
+
+    fri_close, fri_noon = datetime(2026, 11, 27, 15, 28, tzinfo=IST), datetime(2026, 11, 27, 12, 0, tzinfo=IST)
+    mon = datetime(2026, 11, 30, 9, 16, tzinfo=IST)
+    for f in os.listdir(TMP):
+        if f.startswith("oi_base_"):
+            os.remove(os.path.join(TMP, f))
+    t, p, n = make(FakeProvider("dhan_rest", 26000))
+    t.hist = FakeHist()
+    t.rebalance()
+    fk = next(k for k, v in t.fut_meta.items() if v["front"])
+    ok, ok2 = sorted(t.sel)[:2]
+    t._clock(fri_noon)
+    t.on_data(ok2, {"oi": 777, "ltp": 5.0})           # only seen at noon: never a baseline
+    t._clock(fri_close)
+    t.on_data(fk, {"oi": 246_262_250, "ltp": 861.4})
+    t.on_data(ok, {"oi": 1000, "ltp": 10.0})
+    check("oi baseline: on the same day the feed's value is not yet a baseline (bhavcopy used)",
+          t.prev_oi(fk) == 235_474_200)
+    t._clock(mon)
+    check("oi baseline: next trading day prev OI = the feed's own close, not bhavcopy",
+          t.prev_oi(fk) == 246_262_250 and t.prev_oi(ok) == 1000, f"({t.prev_oi(fk)}, {t.prev_oi(ok)})")
+    check("oi baseline: a day the tracker left before the close falls back to bhavcopy",
+          t.prev_oi(ok2) == 235_474_200)
+    t.on_data(fk, {"oi": 246_300_000, "ltp": 862.0})
+    check("oi baseline: today's ticks keep yesterday's close as the baseline", t.prev_oi(fk) == 246_262_250)
+    t.save_oib(force=True)
+    t2, p2, n2 = make(FakeProvider("dhan_rest", 26000))
+    t2.hist = FakeHist()
+    t2.oib()
+    t2._clock(mon)
+    check("oi baseline: saved and reloaded after a restart (per provider file)",
+          os.path.exists(os.path.join(TMP, "oi_base_dhan_rest.json")) and t2.prev_oi(fk) == 246_262_250
+          and t2.status()["oi_base"].get("dhan_rest", 0) >= 3)
+    b = OiBaseline(os.path.join(TMP, "x.json"))
+    b.record("K", 10, "2026-11-27", True)
+    b.record("K", 11, "2026-11-28", False)            # Saturday poll that never reached a close flag
+    check("oi baseline: an unfinished later day gives no stale older baseline",
+          b.prev("K", "2026-11-30") is None and b.prev("K", "2026-11-28") == 10)
 
 
 def test_news_relevance():
@@ -1109,7 +1165,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)
