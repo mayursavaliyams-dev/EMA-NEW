@@ -49,7 +49,7 @@ ALIASES = {
     "LT": ["Larsen & Toubro", "Larsen and Toubro", "L&T"], "M&M": ["Mahindra & Mahindra", "Mahindra and Mahindra", "M&M"],
     "MARUTI": ["Maruti Suzuki", "Maruti"], "TATAMOTORS": ["Tata Motors"], "TMPV": ["Tata Motors"], "TATASTEEL": ["Tata Steel"],
     "TATAPOWER": ["Tata Power"], "TATACONSUM": ["Tata Consumer"], "TATAELXSI": ["Tata Elxsi"], "TATATECH": ["Tata Technologies"],
-    "TITAN": ["Titan"], "TRENT": ["Trent"], "ITC": ["ITC"], "HINDUNILVR": ["Hindustan Unilever", "HUL"], "NESTLEIND": ["Nestle India"],
+    "TITAN": ["Titan"], "TRENT": ["Trent Ltd", "Trent shares", "Trent share", "Trent stock", "Trent Q1", "Trent Q2", "Trent Q3", "Trent Q4", "Zudio", "Westside"], "ITC": ["ITC"], "HINDUNILVR": ["Hindustan Unilever", "HUL"], "NESTLEIND": ["Nestle India"],
     "BRITANNIA": ["Britannia"], "DABUR": ["Dabur"], "MARICO": ["Marico"], "GODREJCP": ["Godrej Consumer"], "COLPAL": ["Colgate"],
     "BHARTIARTL": ["Bharti Airtel", "Airtel"], "IDEA": ["Vodafone Idea", "Vi"], "INDUSTOWER": ["Indus Towers"],
     "ADANIENT": ["Adani Enterprises"], "ADANIPORTS": ["Adani Ports"], "ADANIGREEN": ["Adani Green"], "ADANIENSOL": ["Adani Energy Solutions"],
@@ -71,7 +71,8 @@ ALIASES = {
     "LODHA": ["Lodha", "Macrotech"], "OBEROIRLTY": ["Oberoi Realty"], "PRESTIGE": ["Prestige Estates"], "PHOENIXLTD": ["Phoenix Mills"],
     "DIXON": ["Dixon"], "POLYCAB": ["Polycab"], "HAVELLS": ["Havells"], "SIEMENS": ["Siemens"], "ABB": ["ABB"], "CGPOWER": ["CG Power"],
     "PERSISTENT": ["Persistent Systems"], "COFORGE": ["Coforge"], "MPHASIS": ["Mphasis"], "KPITTECH": ["KPIT"], "OFSS": ["Oracle Financial"],
-    "CDSL": ["CDSL"], "BSE": ["BSE Ltd", "BSE shares"], "MCX": ["MCX", "Multi Commodity Exchange"], "ANGELONE": ["Angel One"],
+    "CDSL": ["CDSL"], "BSE": ["BSE Ltd", "BSE shares"], "MCX": ["MCX shares", "MCX share", "MCX stock", "MCX Q2", "MCX Q3", "Multi Commodity Exchange"],
+    "MOTILALOFS": ["Motilal Oswal Financial", "MOFSL shares", "Motilal Oswal shares"], "ANGELONE": ["Angel One"],
     "UPL": ["UPL"], "PIIND": ["PI Industries"], "SRF": ["SRF"], "DEEPAKNTR": ["Deepak Nitrite"], "TIINDIA": ["Tube Investments"],
     "APLAPOLLO": ["APL Apollo"], "JSWENERGY": ["JSW Energy"], "SUZLON": ["Suzlon"], "INOXWIND": ["Inox Wind"], "WAAREEENER": ["Waaree"],
     "PREMIERENE": ["Premier Energies"], "ATHERENERG": ["Ather Energy"], "HYUNDAI": ["Hyundai Motor India"], "KAYNES": ["Kaynes"],
@@ -81,7 +82,8 @@ ALIASES = {
 # phrases that contain an alias but are NOT the Indian F&O company
 BLOCK = ["ITC Hotels", "Tata Motors Finance", "Bajaj Housing", "M&M's", "M&M’s", "Trent Bridge", "Supreme Court",
          "Siemens AG", "Siemens Healthineers", "Siemens Energy AG", "Siemens Energy Locks", "GE Vernova LLC", "GE Vernova Inc",
-         "GE Vernova (GEV)", "Titan submarine", "Indian Bank Association", "Indian Banks' Association", "Tata Sons"]
+         "GE Vernova (GEV)", "Titan submarine", "Indian Bank Association", "Indian Banks' Association", "Tata Sons",
+         "Trent Williams", "Severn Trent", "Trent Alexander", "Siemens Energy shares"]
 FOREIGN = r"(\bXetra\b|\bEUR\s?\d|\bNYSE:|\bNasdaq:|\(NYSE|\(NASDAQ|\bForm 4\b|\bForm 8-K\b|\$\d)"
 # tickers that are ordinary words / too short — never match them as bare tickers
 NO_BARE = {"IDEA", "TITAN", "TRENT", "OIL", "SAIL", "BEL", "HAL", "LT", "PNB", "REC", "BSE", "MCX", "ABB", "UPL", "SRF", "DLF",
