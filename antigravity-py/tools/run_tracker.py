@@ -1,8 +1,8 @@
 """Start the tracker server without a console window (for a Windows logon task).
 
 Run with the venv's pythonw.exe. Does what TRACKER_START.bat does, minus the window:
-  * paper mode only, Dhan REST only (trkProvider=dhan_rest = 0 WebSocket, so the live bot's
-    5 Dhan connections are never touched), DHAN_* env vars cleared;
+  * paper mode only, DHAN_* env vars cleared; the provider stays as saved in Settings (never forced
+    to a Dhan feed: the live bot shares the account's WebSocket and quote limits);
   * does nothing if something already listens on 127.0.0.1:8000;
   * output goes to data/tracker.log.
 """
@@ -33,7 +33,10 @@ def main():
     os.environ["TRADE_MODE"] = "paper"
     os.environ["PYTHONIOENCODING"] = "utf-8"
     import config
-    config.save_overrides({"TRADE_MODE": "paper", "trkProvider": "dhan_rest"})
+    # paper only. The provider is left as saved in Settings: Dhan's 1 call/s market-quote budget is
+    # shared with the live bot on the same account (30-11: both got HTTP 429/805), so it must not be
+    # forced on here.
+    config.save_overrides({"TRADE_MODE": "paper"})
     runpy.run_path(os.path.join(BASE, "main.py"), run_name="__main__")
     return 0
 
