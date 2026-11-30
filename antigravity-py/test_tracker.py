@@ -26,6 +26,7 @@ TMP = tempfile.mkdtemp()
 T.ALERTS_PATH = os.path.join(TMP, "alerts.json")          # never touch real data
 T.TRENDS_PATH = os.path.join(TMP, "trends.json")
 T.OIB_DIR = TMP
+T.RESULTS_PATH = os.path.join(TMP, "results.json")
 SET = dict(T.SETTINGS, trkAlwaysOn=True)
 T.setting = lambda k: SET[k]
 IST = T.IST
@@ -920,6 +921,100 @@ def test_feeder():
     check("feeder: no feeder.json -> off, no error", not FN.FeederNews(os.path.join(TMP, "none.json")).available())
 
 
+def test_results():
+    """Quarterly results from NSE XBRL filings: parse, F&O match, QoQ / YoY, revisions, news hub."""
+    from trackers import results as RS
+
+    def xbrl(sym, start, end, rev, pat, eps, nature="Consolidated", life=False):
+        rv = f'<in-capmkt:NetPremiumIncome contextRef="OneD">{rev}</in-capmkt:NetPremiumIncome>' if life else \
+             f'<in-bse-fin:RevenueFromOperations contextRef="OneD" unitRef="INR">{rev}</in-bse-fin:RevenueFromOperations>'
+        pt = f'<in-capmkt:ProfitLossAfterTaxAndExtraordinaryItems contextRef="OneD">{pat}</in-capmkt:ProfitLossAfterTaxAndExtraordinaryItems>' if life else \
+             f'<in-bse-fin:ProfitLossForPeriod contextRef="OneD" unitRef="INR">{pat}</in-bse-fin:ProfitLossForPeriod>'
+        return (f'<x><in-bse-fin:Symbol contextRef="OneD">{sym}</in-bse-fin:Symbol>'
+                f'<in-bse-fin:NameOfTheCompany contextRef="OneD">X LTD</in-bse-fin:NameOfTheCompany>'
+                f'<in-bse-fin:NatureOfReportStandaloneConsolidated contextRef="OneD">{nature}</in-bse-fin:NatureOfReportStandaloneConsolidated>'
+                f'<in-bse-fin:DateOfStartOfReportingPeriod contextRef="OneD">{start}</in-bse-fin:DateOfStartOfReportingPeriod>'
+                f'<in-bse-fin:DateOfEndOfReportingPeriod contextRef="OneD">{end}</in-bse-fin:DateOfEndOfReportingPeriod>'
+                f'<in-bse-fin:DateOfStartOfReportingPeriod contextRef="FourD">2026-04-01</in-bse-fin:DateOfStartOfReportingPeriod>'
+                f'{rv}{pt}<in-bse-fin:BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations contextRef="OneD">{eps}'
+                f'</in-bse-fin:BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations></x>')
+
+    r = RS.parse_xbrl(xbrl("M&amp;M", "2026-07-01", "2026-09-30", 2825479000, 302638000, 25.22))
+    check("results: XBRL quarter parsed (symbol unescaped, rupees -> crore)",
+          r["symbol"] == "M&M" and r["quarter"] == "Q2 FY27" and r["revenue_cr"] == 282.55 and r["pat_cr"] == 30.26
+          and r["eps"] == 25.22 and r["nature"] == "Consolidated", str(r))
+    li = RS.parse_xbrl(xbrl("LICI", "2026-07-01", "2026-09-30", 1474331500000, 121147800000, 0, life=True))
+    check("results: life insurer tags (net premium, profit after tax)", li["revenue_cr"] == 147433.15 and li["pat_cr"] == 12114.78)
+    check("results: a half-year OneD is not a quarter", RS.parse_xbrl(xbrl("X", "2026-04-01", "2026-09-30", 1, 1, 1)) is None)
+    check("results: quarter labels follow the Indian FY",
+          RS.quarter_label("2026-06-30") == "Q1 FY27" and RS.quarter_label("2026-12-31") == "Q3 FY27" and RS.quarter_label("2027-03-31") == "Q4 FY27")
+    check("results: abbreviated broker names match the NSE company name",
+          RS.same_company("SUN PHARMACEUTICAL IND L", "Sun Pharmaceutical Industries Limited")
+          and RS.same_company("CROMPT GREA CON ELEC LTD", "Crompton Greaves Consumer Electricals Limited")
+          and RS.same_company("CENTRAL DEPO SER (I) LTD", "Central Depository Services (India) Limited")
+          and RS.same_company("MAHINDRA & MAHINDRA LTD", "Mahindra & Mahindra Limited")
+          and not RS.same_company("TATA STEEL LIMITED", "Tata Motors Limited"))
+    items = RS.parse_rss('<rss><item><title>Mahindra &amp; Mahindra Limited</title><link>https://a/1.xml</link>'
+                         '<pubDate>30-Nov-2026 13:05:47</pubDate></item><item><title>Precot Limited</title><link>https://a/2.xml</link>'
+                         '<pubDate>30-Nov-2026 12:00:00</pubDate></item></rss>')
+    check("results: NSE RSS items (title, xbrl link, filed time)", len(items) == 2 and items[0][1] == "https://a/1.xml" and items[0][2])
+
+    class Http:
+        def __init__(self, pages):
+            self.pages, self.got = pages, []
+
+        def get(self, url):
+            self.got.append(url)
+            body = self.pages[url]
+
+            class R:
+                status_code, text = 200, body
+
+                def raise_for_status(self):
+                    pass
+            return R()
+
+    class Hub:
+        def __init__(self):
+            self.items = []
+
+        def add_external(self, it):
+            self.items.extend(it)
+    pages = {"https://a/q1.xml": xbrl("M&amp;M", "2026-04-01", "2026-06-30", 1000e7, 100e7, 8.0),
+             "https://a/py.xml": xbrl("M&amp;M", "2025-07-01", "2025-09-30", 900e7, 80e7, 6.4),
+             "https://a/q2.xml": xbrl("M&amp;M", "2026-07-01", "2026-09-30", 1100e7, 120e7, 9.6),
+             "https://a/q2s.xml": xbrl("M&amp;M", "2026-07-01", "2026-09-30", 700e7, 70e7, 5.0, nature="Standalone"),
+             "https://a/other.xml": xbrl("PRECOT", "2026-07-01", "2026-09-30", 1e7, 1e7, 1)}
+    http, hub = Http(pages), Hub()
+    res = RS.Results(os.path.join(TMP, "res_test.json"), http=http, news=hub)
+    names = {"M&M": "MAHINDRA & MAHINDRA LTD", "TCS": "TATA CONSULTANCY SERV LT"}
+    now = time.time()
+    feed = [("Mahindra & Mahindra Limited", "https://a/py.xml", now - 400 * 86400), ("Mahindra & Mahindra Limited", "https://a/q1.xml", now - 100 * 86400),
+            ("Precot Limited", "https://a/other.xml", now), ("Mahindra & Mahindra Limited", "https://a/q2s.xml", now - 60),
+            ("Mahindra & Mahindra Limited", "https://a/q2.xml", now - 30)]
+    n = res.ingest(feed, names, pause=0)
+    row = res.row("M&M")
+    check("results: only F&O company filings are read (others skipped by name)", n == 4 and "https://a/other.xml" not in http.got)
+    check("results: consolidated preferred; QoQ and YoY against the same report type",
+          row["quarter"] == "Q2 FY27" and row["nature"] == "Consolidated" and row["revenue_cr"] == 1100.0
+          and row["rev_qoq"] == 10.0 and row["pat_qoq"] == 20.0 and row["rev_yoy"] == 22.2 and row["pat_yoy"] == 50.0
+          and row["eps_yoy"] == 50.0 and row["margin_pct"] == 10.9, str(row))
+    pages["https://a/q2r.xml"] = xbrl("M&amp;M", "2026-07-01", "2026-09-30", 1110e7, 121e7, 9.7)
+    res.ingest([("Mahindra & Mahindra Limited", "https://a/q2r.xml", now)], names, pause=0, live=True)
+    check("results: a later revision replaces the quarter; seen files are not read twice",
+          res.row("M&M")["revenue_cr"] == 1110.0 and http.got.count("https://a/q2.xml") == 1)
+    check("results: no duplicate news for a revision", hub.items == [])
+    pages["https://a/q3.xml"] = xbrl("M&amp;M", "2026-10-01", "2026-12-31", 1200e7, 130e7, 10.4)
+    res.ingest([("Mahindra & Mahindra Limited", "https://a/q3.xml", now)], names, pause=0, live=True)
+    check("results: a new live result goes to the news hub (category results)",
+          len(hub.items) == 1 and hub.items[0]["symbol"] == "M&M" and hub.items[0]["category"] == "results"
+          and "Q3 FY27" in hub.items[0]["title"])
+    res.save()
+    res2 = RS.Results(os.path.join(TMP, "res_test.json"), http=http)
+    check("results: saved and reloaded", res2.row("M&M")["quarter"] == "Q3 FY27" and "https://a/q2.xml" in res2.seen
+          and [r["symbol"] for r in res2.table(names)] == ["M&M"])
+
+
 def test_news_relevance():
     from trackers.news import is_relevant, clean_name
     check("clean_name drops LIMITED", clean_name("RELIANCE INDUSTRIES LIMITED") == "Reliance Industries")
@@ -1328,7 +1423,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)

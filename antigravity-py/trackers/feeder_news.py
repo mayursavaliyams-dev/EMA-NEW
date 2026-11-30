@@ -44,7 +44,7 @@ ALIASES = {
     "BAJFINANCE": ["Bajaj Finance"], "BAJAJFINSV": ["Bajaj Finserv"], "BAJAJ-AUTO": ["Bajaj Auto"], "JIOFIN": ["Jio Financial", "Jio Finance"],
     "SHRIRAMFIN": ["Shriram Finance"], "CHOLAFIN": ["Cholamandalam"], "MUTHOOTFIN": ["Muthoot Finance"], "MANAPPURAM": ["Manappuram"],
     "LICHSGFIN": ["LIC Housing"], "LICI": ["LIC", "Life Insurance Corporation"], "SBILIFE": ["SBI Life"], "HDFCLIFE": ["HDFC Life"],
-    "ICICIPRULI": ["ICICI Prudential Life", "ICICI Pru Life"], "ICICIGI": ["ICICI Lombard"], "HDFCAMC": ["HDFC AMC", "HDFC Asset"],
+    "ICICIPRULI": ["ICICI Prudential Life", "ICICI Pru Life"], "ICICILIFE": ["ICICI Prudential Life", "ICICI Pru Life"], "ICICIGI": ["ICICI Lombard"], "HDFCAMC": ["HDFC AMC", "HDFC Asset"],
     "PFC": ["Power Finance Corporation", "PFC"], "RECLTD": ["REC Ltd", "REC Limited", "REC"], "IRFC": ["IRFC", "Indian Railway Finance"],
     "LT": ["Larsen & Toubro", "Larsen and Toubro", "L&T"], "M&M": ["Mahindra & Mahindra", "Mahindra and Mahindra", "M&M"],
     "MARUTI": ["Maruti Suzuki", "Maruti"], "TATAMOTORS": ["Tata Motors"], "TMPV": ["Tata Motors"], "TATASTEEL": ["Tata Steel"],

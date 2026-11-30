@@ -244,6 +244,7 @@
       <button data-pg="ptech">📐 Technical</button>
       <button data-pg="trends">🧭 Trends <span class="cnt" id="cnt-trends"></span></button>
       <button data-pg="stocks">📊 All Stocks</button>
+      <button data-pg="results">📑 Results <span class="cnt" id="cnt-results"></span></button>
       <button data-pg="multiday">🗓️ Multi-day OI</button>
       <button data-pg="market">🌍 FII / DII · Deals</button>
       <button data-pg="sectors">🗺️ Sectors</button>
@@ -356,6 +357,17 @@
         <span class="hl-badge">header ક્લિક = ક્રમ · row ક્લિક = Option Chain</span></span></div>
       <div class="ex">બધા F&amp;O stocks એક જ table માં. Header પર ક્લિક = તે ખાના પ્રમાણે ક્રમ (↓ મોટાથી નાનું, ↑ નાનાથી મોટું). <b>Resist/Support</b> = સૌથી વધુ CE/PE OI વાળો strike. <b>Max pain</b> = expiry એ option ખરીદનારને સૌથી વધુ નુકસાન થાય તે ભાવ.</div>
       <div class="tw"><table id="trk-sum"></table></div>
+    </div>
+  </section>
+
+  <!-- 📑 Quarterly results (NSE XBRL) -->
+  <section class="trk-pg" data-pg="results">
+    <div class="panel">
+      <div class="ph"><span>📑 Quarterly results — revenue, net profit, EPS (NSE filings) <span class="hl-badge" id="res-stat"></span></span>
+        <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="flt" id="res-flt"></span>
+        <input id="res-find" placeholder="stock…" class="trk-in" style="width:120px"></span></div>
+      <div class="ex">દરેક F&amp;O stock નું છેલ્લું quarter, NSE ની સત્તાવાર filing (XBRL) માંથી. નવું result આવે એટલે 15 મિનિટમાં જાતે ઉમેરાય (<b>NEW</b> = છેલ્લા 24 કલાક). આંકડા <b>₹ કરોડ</b> માં. <b>QoQ</b> = આગલા quarter થી ફેરફાર, <b>YoY</b> = ગયા વર્ષના એ જ quarter થી (જેમ જેમ quarters ઉમેરાશે તેમ ભરાશે). Consolidated હોય તો તે, નહીં તો Standalone. Header ક્લિક = ક્રમ, row ક્લિક = Option Chain.</div>
+      <div class="tw"><table id="res-tbl"></table></div>
     </div>
   </section>
 
@@ -838,7 +850,7 @@ let TRK_FLT='', TRK_SYM='', TRK_EXP='', TRK_MSORT='move', TRK_SORT='vol', TRK_DE
 let TRK_TFLT='', TRK_HWIN=5, TRK_HIST=[], TRK_HT=0, TRK_UD='', TRK_SLOW_T=0, TRK_NEWS_SYM='', TRK_NEWS_T=0;
 // UP/DOWN row filter: keep a row when its signed value matches the chosen side (rows without a value are hidden while filtering)
 const udOk=v=>!TRK_UD||(v!=null&&(TRK_UD==='UP'?v>0:v<0));
-const TRK_LBL={TRACKER_ENABLED:'Tracker on',trkProvider:'Provider (auto/dhan_rest/dhan/upstox)',trkDhanRestPerSec:'Dhan REST calls/sec (max 1)',trkProEnabled:'Dhan Pro (news/movers/technical)',trkProNewsSec:'Dhan news every (sec)',trkProMoversSec:'Dhan movers every (sec)',trkProTechMin:'Technical every (min)',trkProTechTf:'Technical candle (1/5/15, 0=daily)',trkFeederEnabled:'Feeder news',trkFeederSec:'Feeder every (sec, market hours)',trkBudget:'Strikes (max 25000)',trkDhanConnections:'Dhan connections (1-5)',
+const TRK_LBL={TRACKER_ENABLED:'Tracker on',trkResultsEnabled:'Quarterly results (NSE)',trkProvider:'Provider (auto/dhan_rest/dhan/upstox)',trkDhanRestPerSec:'Dhan REST calls/sec (max 1)',trkProEnabled:'Dhan Pro (news/movers/technical)',trkProNewsSec:'Dhan news every (sec)',trkProMoversSec:'Dhan movers every (sec)',trkProTechMin:'Technical every (min)',trkProTechTf:'Technical candle (1/5/15, 0=daily)',trkFeederEnabled:'Feeder news',trkFeederSec:'Feeder every (sec, market hours)',trkBudget:'Strikes (max 25000)',trkDhanConnections:'Dhan connections (1-5)',
   trkSpikePct:'Spike %',trkWindowMin:'Spike window (min)',trkMinPremium:'Min premium ₹',trkMinAbsMove:'Min move ₹',trkOiPct:'OI change %',trkOiWindowMin:'OI window (min)',
   trkMinOiLots:'Min OI lots',trkVolMult:'Volume burst ×',trkVolWindowMin:'Volume window (min)',trkMinVolLots:'Min volume lots',trkVolOiRatio:'Unusual: Vol/OI ×',
   trkIvSpikePts:'IV spike (pts)',trkIvWindowMin:'IV window (min)',trkTrendBarMin:'Trend candle (min)',trkTrendMinBars:'Trend warm-up candles',trkTrendGreen:'Trend: candles in a row',
@@ -1093,6 +1105,37 @@ async function renderFeederData(){
   if(Date.now()-FD_T<30000) return; FD_T=Date.now();
   FD=await j('/api/tracker/feeder?hours=36&limit=600'); renderFeeder();
 }
+// ---- quarterly results (NSE XBRL): revenue / net profit / EPS with QoQ and YoY ----
+let RES={rows:[],status:null}, RES_T=0, RES_SORT='filed', RES_DESC=true, RES_F='';
+flt('res-flt',[['','All'],['NEW','NEW (24h)'],['UP','Profit ▲'],['DOWN','Profit ▼']],'',v=>{RES_F=v;renderResultsTable();});
+$('res-find').oninput=()=>renderResultsTable();
+const crf=v=>v==null?'--':Number(v).toLocaleString('en-IN',{maximumFractionDigits:1});
+const resNew=r=>r.filed&&Date.now()/1000-r.filed<86400;
+const patG=r=>r.pat_yoy??r.pat_qoq;
+function renderResultsTable(){
+  const f=($('res-find').value||'').toUpperCase();
+  let rows=(RES.rows||[]).filter(r=>(!f||r.symbol.includes(f))&&(!RES_F||(RES_F==='NEW'?resNew(r):RES_F==='UP'?patG(r)>0:patG(r)<0)));
+  const cols=[['symbol','Stock'],['quarter','Quarter'],['nature','Type'],['revenue_cr','Revenue ₹cr'],['rev_qoq','Rev QoQ'],['rev_yoy','Rev YoY'],
+    ['pat_cr','Net profit ₹cr'],['pat_qoq','Profit QoQ'],['pat_yoy','Profit YoY'],['margin_pct','Net margin %'],['eps','EPS ₹'],['eps_qoq','EPS QoQ'],['eps_yoy','EPS YoY'],['filed','Filed']];
+  rows.sort((a,b)=>{const x=a[RES_SORT],y=b[RES_SORT];const c=(typeof x==='string'||typeof y==='string')?String(x??'').localeCompare(String(y??'')):(x??-1e18)-(y??-1e18);return RES_DESC?-c:c;});
+  const nNew=(RES.rows||[]).filter(resNew).length; $('cnt-results').textContent=nNew||'';
+  const st=RES.status||{};
+  $('res-stat').textContent=`${(RES.rows||[]).length} / ${RES.stocks||218} stocks · updated ${st.last_poll||'--'}${st.backfill?' · '+st.backfill:''}`;
+  const filed=t=>t?new Date(t*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'--';
+  $('res-tbl').innerHTML=`<thead><tr>${cols.map(([k,l])=>`<th onclick="RES_DESC=RES_SORT==='${k}'?!RES_DESC:true;RES_SORT='${k}';renderResultsTable()">${l}${srt(RES_SORT===k,RES_DESC)}</th>`).join('')}<th>File</th></tr></thead><tbody>`+
+    (rows.length?rows.map(r=>`<tr onclick="trkPickSym('${esc(r.symbol)}')" style="cursor:pointer"><td><b>${esc(r.symbol)}</b>${resNew(r)?' <span class="badge b-NEWS-MATCH">NEW</span>':''}</td>
+      <td title="${esc(r.end)}${r.prev_quarter?' · QoQ vs '+esc(r.prev_quarter):''}${r.prev_year?' · YoY vs '+esc(r.prev_year):''}">${esc(r.quarter)}</td>
+      <td class="hl-badge" title="${esc(r.audited||'')}">${r.nature==='Consolidated'?'Cons.':'Stand.'}</td>
+      <td>${crf(r.revenue_cr)}</td><td>${pc(r.rev_qoq)}</td><td>${pc(r.rev_yoy)}</td>
+      <td class="${r.pat_cr<0?'down':''}" title="${r.pat_cr<0?'loss':''}">${crf(r.pat_cr)}</td><td>${pc(r.pat_qoq)}</td><td>${pc(r.pat_yoy)}</td>
+      <td>${r.margin_pct??'--'}</td><td>${r.eps??'--'}</td><td>${pc(r.eps_qoq)}</td><td>${pc(r.eps_yoy)}</td>
+      <td class="hl-badge">${filed(r.filed)}</td><td>${r.url?`<a href="${safeUrl(r.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">XBRL</a>`:''}</td></tr>`).join('')
+     :'<tr><td colspan="15" class="hl-badge" style="padding:14px">હજી results નથી — પહેલી વાર ભરાતા ~8 મિનિટ લાગે છે.</td></tr>')+'</tbody>';
+}
+async function renderResults(){
+  if(Date.now()-RES_T<60000&&(RES.rows||[]).length){ renderResultsTable(); return; }
+  RES_T=Date.now(); RES=await j('/api/tracker/results'); renderResultsTable();
+}
 let TRK_MKT_T=0;
 async function renderMarket(){
   if(Date.now()-TRK_MKT_T<60000) return; TRK_MKT_T=Date.now();
@@ -1189,7 +1232,7 @@ async function renderTracker(){
   if($('trk-sym').options.length!==syms.length){ $('trk-sym').innerHTML=syms.map(s=>`<option>${esc(s)}</option>`).join(''); $('trk-syms').innerHTML=syms.map(s=>`<option value="${esc(s)}">`).join(''); }
   $('trk-sym').value=TRK_SYM;
   await Promise.all([P==='home'?renderDash():null, P==='chain'?renderLadder():null, P==='chain'&&(first||!$('trk-sdays').innerHTML)?renderStockHist():null,
-    P==='trends'?renderTrends():null, P==='multiday'?renderHistory():null, P==='market'?renderMarket():null, P==='sectors'?renderSectors():null]);
+    P==='trends'?renderTrends():null, P==='multiday'?renderHistory():null, P==='market'?renderMarket():null, P==='sectors'?renderSectors():null, P==='results'?renderResults():null]);
 }
 // ---- chart: candles + VWAP + volume + OI ----
 $('trk-ch-tf').innerHTML=['1','5','15','60'].map(v=>`<button data-v="${v}" class="${v==='1'?'on':''}">${v}m</button>`).join('');

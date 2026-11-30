@@ -41,11 +41,13 @@ from trackers.notify import Telegram, format_alert
 from trackers.trend import TrendEngine
 from trackers import ivcalc
 from trackers.oi_base import OiBaseline
+from trackers.results import Results
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ALERTS_PATH = os.path.join(config.DATA, "tracker_alerts.json")
 TRENDS_PATH = os.path.join(config.DATA, "tracker_trends.json")
 OIB_DIR = config.DATA                 # oi_base_<provider>.json: the feed's own previous-day OI
+RESULTS_PATH = os.path.join(config.DATA, "results.json")   # quarterly results (NSE XBRL)
 HARD_CAP = 25000
 
 SETTINGS = {
@@ -64,6 +66,7 @@ SETTINGS = {
     "trkProTechMin": 5,         # technical indicators for every F&O stock, every N minutes
     "trkProTechTf": 15,
     "trkFeederEnabled": True,   # Feeder.co news (needs feeder.json from tools/feeder_login.py)
+    "trkResultsEnabled": True,  # quarterly results of the F&O stocks from NSE XBRL filings (every 15 min)
     "trkFeederSec": 60,         # Feeder poll in market hours (every 5 min outside)         # candle for indicators: 1 / 5 / 15 minutes, 0 = daily   # dhan_rest: market-quote calls/sec (Dhan cap 1/sec per account; 1000 instruments each)
     "trkSpikePct": 20,          # premium move % ...
     "trkWindowMin": 5,          # ... within this many minutes
@@ -443,7 +446,7 @@ def _fmt(v):
 
 class StockOptionsTracker:
     def __init__(self, conn, news, universe=None, detector=None, providers=None, history=None, context=None, extra=None,
-                 pro=None, feeder=None):
+                 pro=None, feeder=None, results=None):
         self.conn, self.news = conn, news
         self.u = universe or Universe()
         self.det = detector or Detector()
@@ -457,6 +460,8 @@ class StockOptionsTracker:
         self.pro = pro if pro is not None else DhanPro(self._dhan_creds)
         self.feeder = feeder if feeder is not None else FeederNews(os.path.join(config.BASE, "feeder.json"))
         self._feeder_names = {}           # symbol -> company name (also outside market hours)
+        # quarterly results (revenue / net profit / EPS) from NSE's XBRL filings; False = off (tests)
+        self.results = results if results is not None else Results(RESULTS_PATH, news=self.news)
         self._pro_sid = {}                # symbol -> Dhan security id (for technical data)
         self._pro_sid_day = None
         self.anal = {}                    # symbol -> live analytics (max pain, GEX, skew, expected move, IV rank)
@@ -562,6 +567,8 @@ class StockOptionsTracker:
         threading.Thread(target=self._slow_loop, name="trk-slow", daemon=True).start()
         if self.feeder:
             threading.Thread(target=self._feeder_loop, name="trk-feeder", daemon=True).start()
+        if self.results:
+            threading.Thread(target=self._results_loop, name="trk-results", daemon=True).start()
         if self.pro:
             threading.Thread(target=self._pro_fast_loop, name="trk-pro", daemon=True).start()
             threading.Thread(target=self._pro_tech_loop, name="trk-pro-tech", daemon=True).start()
@@ -672,6 +679,32 @@ class StockOptionsTracker:
                     self.stats["errors"]["feeder"] = f"{type(e).__name__}: {e}"[:200]
             self._stop.wait(5)
 
+    # ---------------- quarterly results (NSE XBRL) ----------------
+    def results_once(self, backfill=False):
+        names = self.feeder_names()
+        if not names:
+            return 0
+        matcher = self.feeder.filter.match if self.feeder else None
+        n = self.results.poll_rss(names, matcher)
+        if backfill and self.feeder and self.feeder.available():
+            n += self.results.backfill_from_feeder(self.feeder.client, names, matcher, pages=150, stop=self._stop.is_set)
+        return n
+
+    def _results_loop(self):
+        """NSE results RSS every 15 min (results also come out in the evening); the Feeder backfill
+        of past filings once a day. Independent of market hours and of any broker."""
+        t = 0.0
+        while not self._stop.is_set():
+            if setting("trkResultsEnabled") and time.time() - t >= 900:
+                t = time.time()
+                try:
+                    today = now_ist().strftime("%Y-%m-%d")
+                    self.results_once(backfill=self.results.backfill_day != today)
+                    self.stats["errors"].pop("results", None)
+                except Exception as e:
+                    self.stats["errors"]["results"] = f"{type(e).__name__}: {e}"[:200]
+            self._stop.wait(10)
+
     def active(self):
         return bool(setting("TRACKER_ENABLED")) and (setting("trkAlwaysOn") or market_window())
 
@@ -753,6 +786,14 @@ class StockOptionsTracker:
             self._drain_events()
             return
         self.choose_provider()
+        if hasattr(self.p, "available") and not self.p.available():
+            # no usable price feed (e.g. trkProvider=upstox without token.json, kept that way so the tracker
+            # never competes with the bot for the Dhan quote budget): news, Feeder, results and Dhan Pro
+            # run in their own threads; skip the price work instead of failing every second
+            self.stats["feed"] = f"no price feed: {self.p.name} not connected (news / results still update)"
+            self.stats["errors"].pop("main", None)
+            self._drain_events()
+            return
         if now - self._t_master > 3600 or not self.u.stocks:
             self._t_master = now
             self.u.build(self.p.load_rows())
@@ -1749,6 +1790,7 @@ class StockOptionsTracker:
                 "pro": self.pro.status() if self.pro else None,
                 "oi_base": {k: len(b) for k, b in self._oib.items()},
                 "feeder": self.feeder.status() if self.feeder else None,
+                "results": self.results.status() if self.results else None,
                 "stocks_in_master": len(self.u.stocks), "stocks_tracked": len(per),
                 "instruments_tracked": n, "instruments_live": nl, "underlyings_live": len(self.ukeys),
                 "futures_live": len(self.fut_meta),

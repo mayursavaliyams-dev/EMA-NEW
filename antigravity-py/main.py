@@ -404,6 +404,16 @@ def tracker_feeder(symbol: str = "", category: str = "", sentiment: str = "", ho
     return {"status": f.status(), "items": f.list(symbol or None, category or None, sentiment or None, since, min(limit, 1000))}
 
 
+@app.get("/api/tracker/results")
+def tracker_results():
+    """Latest quarterly results (revenue, net profit, EPS, QoQ / YoY) of the F&O stocks, from NSE XBRL."""
+    r = tracker.results
+    if not r:
+        return {"status": None, "rows": []}
+    names = tracker.feeder_names()
+    return {"status": r.status(), "stocks": len(names), "rows": r.table(names)}
+
+
 @app.get("/api/tracker/pro")
 def tracker_pro(symbol: str = "", sentiment: str = "", hours: float = 24):
     """Dhan Pro: news with sentiment, market movers, technical indicators (display only)."""
