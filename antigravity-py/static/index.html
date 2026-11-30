@@ -169,6 +169,8 @@
   #trk-ladder tr.atm td{background-color:rgba(255,214,10,.16)}
   .sr{font-family:var(--mono);font-size:.72em;font-weight:700;padding:0 4px;border-radius:3px;margin-left:3px}
   .sr-R{background:rgba(247,37,133,.2);color:var(--sell)} .sr-S{background:rgba(0,245,212,.18);color:var(--buy)}
+  .flat{color:var(--mut)} .prem{color:#8fa8ff} .disc{color:var(--warn)} .srt{color:var(--mut);font-weight:400}
+  #trk-ladder td.ck .lc{font-size:.78em;margin-left:5px;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -352,7 +354,7 @@
       <div class="ph"><span>📊 All F&amp;O stocks — totals &amp; OI mapping (front expiry)</span>
         <span style="display:flex;gap:6px;align-items:center"><input id="trk-find" placeholder="આ table માં શોધો…" class="trk-in">
         <span class="hl-badge">header ક્લિક = ક્રમ · row ક્લિક = Option Chain</span></span></div>
-      <div class="ex">બધા F&amp;O stocks એક જ table માં. Header પર ક્લિક = તે ખાના પ્રમાણે ક્રમ (▼ મોટાથી નાનું). <b>Resist/Support</b> = સૌથી વધુ CE/PE OI વાળો strike. <b>Max pain</b> = expiry એ option ખરીદનારને સૌથી વધુ નુકસાન થાય તે ભાવ.</div>
+      <div class="ex">બધા F&amp;O stocks એક જ table માં. Header પર ક્લિક = તે ખાના પ્રમાણે ક્રમ (↓ મોટાથી નાનું, ↑ નાનાથી મોટું). <b>Resist/Support</b> = સૌથી વધુ CE/PE OI વાળો strike. <b>Max pain</b> = expiry એ option ખરીદનારને સૌથી વધુ નુકસાન થાય તે ભાવ.</div>
       <div class="tw"><table id="trk-sum"></table></div>
     </div>
   </section>
@@ -421,7 +423,9 @@
     <div class="panel">
       <div class="ph"><span>📘 આ tracker કેવી રીતે વાંચવો? (રંગ, ▲▼, LB/SB/SC/LU નો અર્થ)</span></div>
       <div class="g trk-help-g">
-        <div><b class="up">▲ લીલું</b> = ભાવ / OI વધ્યો · <b class="down">▼ લાલ/ગુલાબી</b> = ઘટ્યો. બધા % ની આગળ તીર છે.</div>
+        <div><b class="up">▲ લીલું</b> = ભાવ / OI / volume વધ્યું · <b class="down">▼ ગુલાબી</b> = ઘટ્યું · <b class="flat">ભૂખરું 0</b> = કોઈ ફેરફાર નહીં. તીર ફક્ત વધ-ઘટ બતાવતા આંકડા પર જ છે.</div>
+        <div><b class="prem">+0.3% prem</b> = futures spot થી ઉપર (premium) · <b class="disc">−0.2% disc</b> = નીચે (discount). આ વધ-ઘટ નથી, એટલે ત્યાં તીર નથી. IV term, GEX, MACD માં પણ ફક્ત + / − ચિહ્ન છે.</div>
+        <div>Table ના મથાળે <b class="srt">↓</b> = મોટાથી નાના ક્રમમાં, <b class="srt">↑</b> = નાનાથી મોટા. Option Chain માં ભાવ પાસેનું ▲/▼ % = ગઈકાલના close થી ફેરફાર.</div>
         <div><b class="ce">CE</b> = Call (લીલું) · <b class="pe">PE</b> = Put (ગુલાબી). Option Chain માં ડાબે CE, વચ્ચે Strike, જમણે PE.</div>
         <div><span class="bu bu-LB">LB</span> Long buildup = ભાવ ↑ + OI ↑ (નવા ખરીદનાર, તેજી)</div>
         <div><span class="bu bu-SB">SB</span> Short buildup = ભાવ ↓ + OI ↑ (નવા વેચનાર, મંદી)</div>
@@ -807,10 +811,19 @@ async function renderAnalysis(){
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl=u=>/^https?:\/\//i.test(u||'')?esc(u):'#';
 const nf=v=>v==null?'--':Number(v).toLocaleString('en-IN');
-// ▲ / ▼ arrow in front of every signed number and % (0 = no arrow)
-const arw=v=>v>0?'▲ ':v<0?'▼ ':'';
-const sg=v=>v==null?'--':`<span class="${v>=0?'up':'down'}">${arw(v)}${v>0?'+':''}${typeof v==='number'?v.toLocaleString('en-IN'):v}</span>`;
-const pc=v=>v==null?'--':`<span class="${v>=0?'up':'down'}">${arw(v)}${v>0?'+':''}${v}%</span>`;
+// ▲ / ▼ only where the sign means "went up / went down" (price, OI, volume, a move). 0 = grey, no arrow.
+const _n=v=>typeof v==='number'?v:Number(v);
+const arw=v=>_n(v)>0?'▲ ':_n(v)<0?'▼ ':'';
+const sgc=v=>_n(v)>0?'up':_n(v)<0?'down':'flat';
+const sg=v=>v==null||v===''?'--':`<span class="${sgc(v)}">${arw(v)}${_n(v)>0?'+':''}${typeof v==='number'?v.toLocaleString('en-IN'):v}</span>`;
+const pc=v=>v==null||v===''?'--':`<span class="${sgc(v)}">${arw(v)}${_n(v)>0?'+':''}${v}%</span>`;
+// signed values that are NOT a rise or fall (IV term spread, gamma exposure, MACD histogram, skew):
+// show the sign, never an arrow
+const sgS=v=>v==null||v===''?'--':`<span class="flat">${_n(v)>0?'+':''}${typeof v==='number'?v.toLocaleString('en-IN'):v}</span>`;
+// futures basis / premium: above spot = premium, below = discount (not "up" or "down")
+const basis=v=>v==null||v===''?'--':`<span class="${_n(v)>=0?'prem':'disc'}" title="futures ${_n(v)>=0?'premium over':'discount to'} spot">${_n(v)>0?'+':''}${v}% ${_n(v)>=0?'prem':'disc'}</span>`;
+// sort marker in table headers: not a triangle, so it is never read as up/down
+const srt=(on,desc)=>on?`<span class="srt" title="${desc?'sorted high → low':'sorted low → high'}">${desc?' ↓':' ↑'}</span>`:'';
 // text size: A− / A+ (12–22 px), remembered
 let TRK_FS=+(localStorage.getItem('trkFs')||15);
 function trkFs(d){ TRK_FS=Math.max(12,Math.min(22,TRK_FS+d)); localStorage.setItem('trkFs',TRK_FS); document.getElementById('tab-tracker').style.setProperty('--trk-fs',TRK_FS+'px'); }
@@ -892,14 +905,14 @@ function renderSummary(){
     return {...r,vol:r.ce_vol+r.pe_vol,rsi:t.RSI_14??null,tech:t.trend?(t.trend.startsWith('UP')?1:t.trend.startsWith('DOWN')?-1:0)*(t.ADX_14||1):null};});
   const val=(r,k)=>k==='stock_trend'?(r.stock_trend?(r.stock_trend.dir==='UP'?1:-1)*Math.abs(r.stock_trend.move_pct||0):null):r[k];
   rows.sort((a,b)=>{const x=val(a,TRK_SORT),y=val(b,TRK_SORT);const c=(typeof x==='string'||typeof y==='string')?String(x??'').localeCompare(String(y??'')):(x??-1e18)-(y??-1e18);return TRK_DESC?-c:c;});
-  $('trk-sum').innerHTML=`<thead><tr>${cols.map(([k,l])=>`<th onclick="TRK_DESC=TRK_SORT===\'${k}\'?!TRK_DESC:true;TRK_SORT=\'${k}\';renderSummary()">${l}${TRK_SORT===k?(TRK_DESC?' ▼':' ▲'):''}</th>`).join('')}</tr></thead><tbody>`+
+  $('trk-sum').innerHTML=`<thead><tr>${cols.map(([k,l])=>`<th onclick="TRK_DESC=TRK_SORT===\'${k}\'?!TRK_DESC:true;TRK_SORT=\'${k}\';renderSummary()">${l}${srt(TRK_SORT===k,TRK_DESC)}</th>`).join('')}</tr></thead><tbody>`+
     rows.map(r=>`<tr onclick="trkPickSym('${esc(r.symbol)}')"><td><b>${esc(r.symbol)}</b> ${ctxBadges(r)}</td><td>${nf(r.spot)}</td><td>${pc(r.chg_pct)}</td>
       <td>${r.stock_trend?`<span class="${r.stock_trend.dir==='UP'?'up':'down'}" title="since ${esc(r.stock_trend.since)}">${r.stock_trend.dir==='UP'?'▲':'▼'} ${r.stock_trend.since}</span>`:'--'}</td>
       <td>${techTag(TRK_TECH[r.symbol])||'--'}</td><td>${rsiC(r.rsi)}</td>
       <td class="ce">${nf(r.ce_oi)}</td><td class="pe">${nf(r.pe_oi)}</td><td>${r.pcr??'--'}</td><td>${sg(r.ce_oi_chg)}</td><td>${bu(r.ce_buildup)}</td><td>${sg(r.pe_oi_chg)}</td><td>${bu(r.pe_buildup)}</td>
-      <td>${pc(r.fut_basis_pct)}</td><td>${pc(r.fut_oi_chg_pct)}</td><td>${bu(r.fut_buildup)}</td><td>${r.rollover_pct??'--'}</td>
-      <td>${nf(r.vol)}</td><td>${r.atm_iv??'--'}</td><td>${ivr(r.iv_rank)}${r.iv_extreme?` <span class="ctx" title="IV outside its ${'stored'} history">${r.iv_extreme==='NEW HIGH'?'▲':'▼'}</span>`:''}</td><td>${r.iv_pctile??'--'}</td><td>${sg(r.iv_term)}</td><td>${r.skew??'--'}</td>
-      <td>${r.max_pain??'--'}</td><td title="${r.exp_lo??''} – ${r.exp_hi??''}">${r.exp_move_pct??'--'}</td><td>${sg(r.gex_cr)}</td><td>${r.gex_flip??'--'}</td>
+      <td>${basis(r.fut_basis_pct)}</td><td>${pc(r.fut_oi_chg_pct)}</td><td>${bu(r.fut_buildup)}</td><td>${r.rollover_pct??'--'}</td>
+      <td>${nf(r.vol)}</td><td>${r.atm_iv??'--'}</td><td>${ivr(r.iv_rank)}${r.iv_extreme?` <span class="ctx" title="IV outside its ${'stored'} history">${r.iv_extreme==='NEW HIGH'?'▲':'▼'}</span>`:''}</td><td>${r.iv_pctile??'--'}</td><td>${sgS(r.iv_term)}</td><td>${r.skew??'--'}</td>
+      <td>${r.max_pain??'--'}</td><td title="${r.exp_lo??''} – ${r.exp_hi??''}">${r.exp_move_pct??'--'}</td><td>${sgS(r.gex_cr)}</td><td>${r.gex_flip??'--'}</td>
       <td>${r.deliv_pct??'--'}${r.deliv_avg20!=null?` <span class="hl-badge">(${r.deliv_avg20})</span>`:''}</td><td>${r.deliv_x20!=null&&r.deliv_x20>=2?`<b style="color:var(--warn)">${r.deliv_x20}×</b>`:(r.deliv_x20??'--')}</td>
       <td>${r.deals?`<b style="color:var(--warn)">${r.deals}</b>`:''}</td><td class="hl-badge">${esc(r.sector||'')}</td><td class="pe">${r.resistance??'--'}</td><td class="ce">${r.support??'--'}</td>
       <td>${esc(r.max_vol_strike??'--')}</td><td>${r.mwpl_pct??'--'}</td><td>${r.alerts?`<b style="color:var(--warn)">${r.alerts}</b>`:0}</td><td>${r.trends||0}</td></tr>`).join('')+'</tbody>';
@@ -921,7 +934,7 @@ async function renderLadder(){
   const rows=d.rows||[]; const by={}; rows.forEach(r=>{(by[r.strike]=by[r.strike]||{})[r.opt]=r;});
   const atm=rows[0]?.atm, spot=rows[0]?.spot;
   const fr=(TRK_SUM.find(x=>x.symbol===TRK_SYM)||{});
-  const futTxt=fr.fut_ltp!=null?` · FUT ${nf(fr.fut_ltp)} (basis ${pc(fr.fut_basis_pct)}, OI ${pc(fr.fut_oi_chg_pct)} ${bu(fr.fut_buildup)}, rollover ${fr.rollover_pct??'--'}%)`:'';
+  const futTxt=fr.fut_ltp!=null?` · FUT ${nf(fr.fut_ltp)} (basis ${basis(fr.fut_basis_pct)}, OI ${pc(fr.fut_oi_chg_pct)} ${bu(fr.fut_buildup)}, rollover ${fr.rollover_pct??'--'}%)`:'';
   const anTxt=` · PCR ${fr.pcr??'--'} · max pain ${fr.max_pain??'--'} · exp. range ${fr.exp_lo??'--'}–${fr.exp_hi??'--'} · IV rank ${fr.iv_rank??'--'}`;
   const tk=TRK_TECH[TRK_SYM]; const tkTxt=tk?` · ${techTag(tk)} RSI ${rsiC(tk.RSI_14)} ADX ${tk.ADX_14??'--'}`:'';
   $('trk-lad-title').innerHTML=`Strike ladder · <b>${esc(TRK_SYM)}</b> spot ${nf(spot)} ${pc(fr.chg_pct)} · ATM ${atm??'--'}${futTxt}${anTxt}${tkTxt} <span class="hl-badge">hover a price → IV/greeks/bid-ask/history · click → chart</span>`;
@@ -935,7 +948,7 @@ async function renderLadder(){
     const hl=r.range_pos==null?'':r.range_pos>=98?' <b class="up" title="at day high">H</b>':r.range_pos<=2?' <b class="down" title="at day low">L</b>':'';
     const star=r.ath&&r.ltp&&r.ltp>=r.ath*0.97?' <b style="color:var(--warn)" title="within 3% of the all-time high">★</b>':'';
     const tr=r.trend?` <b class="${r.trend.dir==='UP'?'up':'down'}" title="trend since ${esc(r.trend.since)} (${r.trend.move_pct}%)">${r.trend.dir==='UP'?'↗':'↘'}</b>`:'';
-    const ltp=`<td class="ck ${side}" title="${tip(r)}" onclick="trkChart('${r.key}')">${r.live?'● ':''}${r.ltp??'--'}${hl}${star}${tr}</td>`;
+    const ltp=`<td class="ck ${side}" title="${tip(r)}" onclick="trkChart('${r.key}')">${r.live?'● ':''}${r.ltp??'--'}${r.chg_pct!=null?`<span class="lc" title="vs previous close">${pc(r.chg_pct)}</span>`:''}${hl}${star}${tr}</td>`;
     const c=[`<td class="oib oib-${side}" style="--w:${w}%" title="OI ${w}% of the biggest ${side.toUpperCase()} OI · day low ${nf(r.oi_lo)} · high ${nf(r.oi_hi)}">${nf(r.oi)}</td>`,`<td>${sg(r.oi_chg)}</td>`,`<td>${bu(r.buildup)}</td>`,`<td>${nf(r.volume)}</td>`,
       `<td>${r.iv??'--'}</td>`,`<td>${vw}</td>`,`<td title="all-time high ${r.ath_d??''} · low ${r.atl_d??''}">${r.atl??'--'}/${r.ath??'--'}</td>`,`<td>${r.low??'--'}/${r.high??'--'}</td>`,`<td>${rngBar(r)}</td>`,ltp];
     const out=side==='ce'?c:c.reverse();
@@ -962,7 +975,7 @@ async function renderStockHist(){
   $('trk-sdays').innerHTML=`<thead><tr><th>Date</th><th>Stock</th><th>CE OI</th><th>CE OI chg</th><th>CE act.</th><th>PE OI</th><th>PE OI chg</th><th>PE act.</th><th>PCR</th><th>FUT</th><th>FUT OI chg</th><th>FUT act.</th><th>Basis %</th><th>Rollover %</th></tr></thead><tbody>`+
     (days.length?days.map(x=>`<tr><td>${esc(x.date)}</td><td>${nf(x.undl)}</td><td class="ce">${nf(x.ce_oi)}</td><td>${sg(x.ce_choi)}</td><td>${bu(x.ce_day)}</td>
       <td class="pe">${nf(x.pe_oi)}</td><td>${sg(x.pe_choi)}</td><td>${bu(x.pe_day)}</td><td>${x.pcr??'--'}</td>
-      <td>${x.fut_close??'--'}</td><td>${sg(x.fut_choi)}</td><td>${bu(x.fut_day)}</td><td>${pc(x.fut_basis_pct)}</td><td>${x.rollover_pct??'--'}</td></tr>`).join(''):'<tr><td colspan="14" class="hl-badge">history loading / not available</td></tr>')+'</tbody>';
+      <td>${x.fut_close??'--'}</td><td>${sg(x.fut_choi)}</td><td>${bu(x.fut_day)}</td><td>${basis(x.fut_basis_pct)}</td><td>${x.rollover_pct??'--'}</td></tr>`).join(''):'<tr><td colspan="14" class="hl-badge">history loading / not available</td></tr>')+'</tbody>';
   const sb=d.strikes||[];
   $('trk-sbuild').innerHTML=`<thead><tr><th>Strike</th><th>Exp</th><th>OI</th><th>OI built ${TRK_HWIN}d</th><th>Streak</th><th>Last days</th><th>ATL/ATH</th></tr></thead><tbody>`+
     sb.map(x=>`<tr><td class="${x.opt==='CE'?'ce':'pe'}">${x.strike}${x.opt}</td><td>${esc(x.exp.slice(5))}</td><td>${nf(x.oi)}</td><td>${sg(x.oi_chg)}</td><td>${streak(x.oi_streak)}</td>
@@ -994,7 +1007,7 @@ async function renderHistory(){
       <td class="ce">${nf(r.ce_oi)}</td><td>${pc(r.ce_oi_5d)}</td><td>${pc(r.ce_oi_20d)}</td><td>${streak(r.ce_streak)}</td><td>${bu(r.ce_run)} ${r.ce_run_days}d</td><td>${bu(r.ce_dom)} ${r.ce_dom_days}/${r.window}</td>
       <td class="pe">${nf(r.pe_oi)}</td><td>${pc(r.pe_oi_5d)}</td><td>${pc(r.pe_oi_20d)}</td><td>${streak(r.pe_streak)}</td><td>${bu(r.pe_run)} ${r.pe_run_days}d</td><td>${bu(r.pe_dom)} ${r.pe_dom_days}/${r.window}</td><td>${r.pcr??'--'}</td>
       <td>${nf(r.fut_oi)}</td><td>${pc(r.fut_oi_5d)}</td><td>${pc(r.fut_oi_20d)}</td><td>${streak(r.fut_streak)}</td><td>${bu(r.fut_run)} ${r.fut_run_days??0}d</td>
-      <td>${bu(r.fut_dom)} ${r.fut_dom_days??0}/${r.window}</td><td>${pc(r.fut_basis_pct)}</td><td>${r.rollover_pct??'--'}</td></tr>`).join('')+'</tbody>';
+      <td>${bu(r.fut_dom)} ${r.fut_dom_days??0}/${r.window}</td><td>${basis(r.fut_basis_pct)}</td><td>${r.rollover_pct??'--'}</td></tr>`).join('')+'</tbody>';
 }
 const EXPORTS=[['alerts','Alerts'],['trends','Trends'],['summary','All stocks'],['history','Multi-day'],['futures','Futures'],['sectors','Sectors'],['participants','FII/DII']];
 $('trk-exp-btns').innerHTML=EXPORTS.map(([w,l])=>`<button onclick="location.href='/api/tracker/export?what=${w}&fmt=xlsx'" title="download ${l} as Excel (.xlsx)">${l}</button>`).join(' ')
@@ -1032,7 +1045,7 @@ function renderProMovers(){
     `<thead><tr><th>#</th><th>Instrument</th><th>LTP</th><th>Chg %</th>${opt||fut?'<th>OI</th><th>OI chg %</th>':''}<th>Volume</th>${fut?'<th>Prem %</th>':''}<th>Trend</th></tr></thead><tbody>`+
     (rows.length?rows.map(r=>{ const sym=(r.symbol||'').split(/[ -]/)[0];
       return `<tr onclick="trkPickSym('${esc(sym)}')" style="cursor:pointer"><td>${r.rank}</td><td style="white-space:nowrap"><b>${esc(r.symbol)}</b>${r.strike&&!String(r.symbol).includes(String(r.strike))?` <span class="hl-badge">${r.strike}</span>`:''}</td>
-      <td>${r.ltp??'--'}</td><td>${pc(r.chg_pct)}</td>${opt||fut?`<td>${nf(r.oi)}</td><td>${pc(r.oi_chg_pct)}</td>`:''}<td>${nf(r.volume)}</td>${fut?`<td>${pc(r.prem_pct)}</td>`:''}<td>${techTag(TRK_TECH[sym])}</td></tr>`;}).join('')
+      <td>${r.ltp??'--'}</td><td>${pc(r.chg_pct)}</td>${opt||fut?`<td>${nf(r.oi)}</td><td>${pc(r.oi_chg_pct)}</td>`:''}<td>${nf(r.volume)}</td>${fut?`<td>${basis(r.prem_pct)}</td>`:''}<td>${techTag(TRK_TECH[sym])}</td></tr>`;}).join('')
      :`<tr><td colspan="9" class="hl-badge">${st.available===false?'needs dhan.json (Dhan Pro plan)':'waiting for Dhan market movers'}${m?' · '+esc(m.time):''}</td></tr>`)+'</tbody>'+
     (m?`<caption class="hl-badge" style="caption-side:bottom">${esc(m.category)}${m.expiry?' · exp '+esc(m.expiry):''} · ${esc(m.time)}</caption>`:'');
 }
@@ -1041,11 +1054,11 @@ function renderProTech(){
   const key={rsi:'RSI_14',adx:'ADX_14',atr:'ATR_14',macd:'MACD_HIST'};
   let rows=(TRK_PRO.technical||[]).filter(t=>!PRO_TF||(PRO_TF==='UP'?(t.trend||'').startsWith('UP'):PRO_TF==='DOWN'?(t.trend||'').startsWith('DOWN'):PRO_TF==='OB'?t.RSI_14>=70:t.RSI_14<=30));
   rows.sort((a,b)=>{const k=key[PRO_TS]; const c=PRO_TS==='sym'?a.symbol.localeCompare(b.symbol):(a[k]??-1e9)-(b[k]??-1e9); return PRO_TD?-c:c;});
-  const th=(k,l)=>`<th onclick="PRO_TD=PRO_TS==='${k}'?!PRO_TD:true;PRO_TS='${k}';renderProTech()">${l}${PRO_TS===k?(PRO_TD?' ▼':' ▲'):''}</th>`;
+  const th=(k,l)=>`<th onclick="PRO_TD=PRO_TS==='${k}'?!PRO_TD:true;PRO_TS='${k}';renderProTech()">${l}${srt(PRO_TS===k,PRO_TD)}</th>`;
   $('pro-tech').innerHTML=(err?`<caption class="down" style="font-size:11px">⚠ ${esc(err)}</caption>`:'')+
     `<thead><tr>${th('sym','Stock')}<th>Trend</th>${th('rsi','RSI')}${th('adx','ADX')}<th>Price</th><th>EMA20</th><th>EMA50</th>${th('atr','ATR')}${th('macd','MACD h')}<th>At</th></tr></thead><tbody>`+
     (rows.length?rows.map(t=>`<tr onclick="trkPickSym('${esc(t.symbol)}')" style="cursor:pointer"><td><b>${esc(t.symbol)}</b></td><td>${techTag(t)}</td><td>${rsiC(t.RSI_14)}</td><td>${t.ADX_14??'--'}</td>
-      <td>${t.price??'--'}</td><td>${t.EMA_20??'--'}</td><td>${t.EMA_50??'--'}</td><td>${t.ATR_14??'--'}</td><td>${sg(t.MACD_HIST)}</td><td class="hl-badge">${esc(t.time||'')}</td></tr>`).join('')
+      <td>${t.price??'--'}</td><td>${t.EMA_20??'--'}</td><td>${t.EMA_50??'--'}</td><td>${t.ATR_14??'--'}</td><td>${sgS(t.MACD_HIST)}</td><td class="hl-badge">${esc(t.time||'')}</td></tr>`).join('')
      :`<tr><td colspan="10" class="hl-badge">${st.available===false?'needs dhan.json (Dhan Pro plan)':'first pass runs every few minutes (218 stocks)'}</td></tr>`)+'</tbody>';
 }
 async function renderPro(){
