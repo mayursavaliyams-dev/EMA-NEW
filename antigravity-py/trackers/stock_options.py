@@ -40,17 +40,22 @@ from trackers.nse_extra import NseExtra
 from trackers.notify import Telegram, format_alert
 from trackers.trend import TrendEngine
 from trackers import ivcalc
+from trackers.oi_base import OiBaseline
+from trackers.results import Results
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ALERTS_PATH = os.path.join(config.DATA, "tracker_alerts.json")
 TRENDS_PATH = os.path.join(config.DATA, "tracker_trends.json")
+OIB_DIR = config.DATA                 # oi_base_<provider>.json: the feed's own previous-day OI
+RESULTS_PATH = os.path.join(config.DATA, "results.json")   # quarterly results (NSE XBRL)
 HARD_CAP = 25000
 
 SETTINGS = {
     "TRACKER_ENABLED": True,
     "trkProvider": "auto",      # auto | dhan_rest | dhan | upstox
                                 # auto = Upstox if token.json works, else dhan_rest (REST, 0 WebSocket, yields
-                                # on rate limits: Dhan's 1/s quote budget is per account, shared with a bot).
+                                # on rate limits: Dhan's 1/s quote budget is per account, shared with a bot;
+                                # only with dhan.json, never from DHAN_* env vars alone).
                                 # "dhan" (5 WebSockets) only on request: it would disconnect a bot on the same Dhan id.
     "trkBudget": 25000,         # strikes to track (Dhan: all live; Upstox: 5000 live + rest via REST)
     "trkDhanConnections": 5,    # Dhan allows 5 WS connections x 5000 instruments
@@ -61,6 +66,7 @@ SETTINGS = {
     "trkProTechMin": 5,         # technical indicators for every F&O stock, every N minutes
     "trkProTechTf": 15,
     "trkFeederEnabled": True,   # Feeder.co news (needs feeder.json from tools/feeder_login.py)
+    "trkResultsEnabled": True,  # quarterly results of the F&O stocks from NSE XBRL filings (every 15 min)
     "trkFeederSec": 60,         # Feeder poll in market hours (every 5 min outside)         # candle for indicators: 1 / 5 / 15 minutes, 0 = daily   # dhan_rest: market-quote calls/sec (Dhan cap 1/sec per account; 1000 instruments each)
     "trkSpikePct": 20,          # premium move % ...
     "trkWindowMin": 5,          # ... within this many minutes
@@ -440,7 +446,7 @@ def _fmt(v):
 
 class StockOptionsTracker:
     def __init__(self, conn, news, universe=None, detector=None, providers=None, history=None, context=None, extra=None,
-                 pro=None, feeder=None):
+                 pro=None, feeder=None, results=None):
         self.conn, self.news = conn, news
         self.u = universe or Universe()
         self.det = detector or Detector()
@@ -454,6 +460,8 @@ class StockOptionsTracker:
         self.pro = pro if pro is not None else DhanPro(self._dhan_creds)
         self.feeder = feeder if feeder is not None else FeederNews(os.path.join(config.BASE, "feeder.json"))
         self._feeder_names = {}           # symbol -> company name (also outside market hours)
+        # quarterly results (revenue / net profit / EPS) from NSE's XBRL filings; False = off (tests)
+        self.results = results if results is not None else Results(RESULTS_PATH, news=self.news)
         self._pro_sid = {}                # symbol -> Dhan security id (for technical data)
         self._pro_sid_day = None
         self.anal = {}                    # symbol -> live analytics (max pain, GEX, skew, expected move, IV rank)
@@ -486,7 +494,39 @@ class StockOptionsTracker:
         self._t_rebal = self._t_quote = self._t_master = self._t_recheck = self._t_iv = self._t_save = 0.0
         self._t_hist = self._t_ctx = 0.0
         self.sig = {}                     # symbol -> intraday stock-level signal state (OI walls, PCR, straddle, ORB)
+        self._oib = {}                    # provider name -> OiBaseline (previous-day OI from the same feed)
+        self._day, self._final = None, False
+        self._clock()
+        self._t_oib = 0.0
         self._load()
+
+    # ---------------- previous-day OI from the same feed ----------------
+    def _clock(self, n=None):
+        """Today's date and whether OI seen now counts as the day's close (15:25 IST on, or weekend)."""
+        n = n or now_ist()
+        self._day = n.strftime("%Y-%m-%d")
+        self._final = n.weekday() >= 5 or (n.hour, n.minute) >= (15, 25)
+
+    def oib(self):
+        """Baseline of the active provider (None before one is chosen)."""
+        p = self.p
+        if p is None:
+            return None
+        b = self._oib.get(p.name)
+        if b is None:
+            b = self._oib[p.name] = OiBaseline(os.path.join(OIB_DIR, f"oi_base_{p.name}.json"))
+        return b
+
+    def save_oib(self, force=False):
+        now = time.time()
+        if not force and now - self._t_oib < 300:
+            return
+        self._t_oib = now
+        for b in list(self._oib.values()):
+            try:
+                b.save()
+            except Exception as e:
+                self.stats["errors"]["oi_base"] = f"{type(e).__name__}: {e}"[:200]
 
     # ---------------- persistence ----------------
     def _load(self):
@@ -527,6 +567,8 @@ class StockOptionsTracker:
         threading.Thread(target=self._slow_loop, name="trk-slow", daemon=True).start()
         if self.feeder:
             threading.Thread(target=self._feeder_loop, name="trk-feeder", daemon=True).start()
+        if self.results:
+            threading.Thread(target=self._results_loop, name="trk-results", daemon=True).start()
         if self.pro:
             threading.Thread(target=self._pro_fast_loop, name="trk-pro", daemon=True).start()
             threading.Thread(target=self._pro_tech_loop, name="trk-pro-tech", daemon=True).start()
@@ -637,6 +679,32 @@ class StockOptionsTracker:
                     self.stats["errors"]["feeder"] = f"{type(e).__name__}: {e}"[:200]
             self._stop.wait(5)
 
+    # ---------------- quarterly results (NSE XBRL) ----------------
+    def results_once(self, backfill=False):
+        names = self.feeder_names()
+        if not names:
+            return 0
+        matcher = self.feeder.filter.match if self.feeder else None
+        n = self.results.poll_rss(names, matcher)
+        if backfill and self.feeder and self.feeder.available():
+            n += self.results.backfill_from_feeder(self.feeder.client, names, matcher, pages=150, stop=self._stop.is_set)
+        return n
+
+    def _results_loop(self):
+        """NSE results RSS every 15 min (results also come out in the evening); the Feeder backfill
+        of past filings once a day. Independent of market hours and of any broker."""
+        t = 0.0
+        while not self._stop.is_set():
+            if setting("trkResultsEnabled") and time.time() - t >= 900:
+                t = time.time()
+                try:
+                    today = now_ist().strftime("%Y-%m-%d")
+                    self.results_once(backfill=self.results.backfill_day != today)
+                    self.stats["errors"].pop("results", None)
+                except Exception as e:
+                    self.stats["errors"]["results"] = f"{type(e).__name__}: {e}"[:200]
+            self._stop.wait(10)
+
     def active(self):
         return bool(setting("TRACKER_ENABLED")) and (setting("trkAlwaysOn") or market_window())
 
@@ -671,18 +739,24 @@ class StockOptionsTracker:
                     self.context_alerts()
             except Exception as e:
                 self.stats["errors"]["context"] = f"{type(e).__name__}: {e}"[:200]
+            self.save_oib(force=not self.active())   # every 5 min; at once when the day's session ends
             self._stop.wait(30)
 
     def choose_provider(self):
         want = str(setting("trkProvider")).lower()
         d, dr, u = self.providers.get("dhan"), self.providers.get("dhan_rest"), self.providers.get("upstox")
-        if want == "dhan" and d:
+        auto_ok = lambda x: x.auto_ok() if hasattr(x, "auto_ok") else x.available()
+        if want == "upstox" and u:
+            p = u
+        elif want == "dhan" and d:
             p = d                         # explicit: 5 WebSockets (would bump a bot on the same Dhan id)
         elif want == "auto" and u and u.available():
             p = u                         # auto: Upstox first — never compete with a Dhan bot for its quote budget
-        elif want in ("auto", "dhan_rest") and dr and dr.available():
-            p = dr                        # REST only, 0 WebSocket connections (yields on any rate limit)
-        elif want == "auto" and not dr and d and d.available():
+        elif want == "dhan_rest" and dr and dr.available():
+            p = dr                        # explicit REST (env vars allowed; yields on any rate limit)
+        elif want == "auto" and dr and auto_ok(dr):
+            p = dr                        # REST only, 0 WebSocket; auto only with dhan.json, never env vars alone
+        elif want == "auto" and not dr and d and auto_ok(d):
             p = d                         # (custom provider sets without dhan_rest)
         else:
             p = u or dr or d
@@ -705,12 +779,21 @@ class StockOptionsTracker:
 
     def tick(self, now=None):
         now = now or time.time()
+        self._clock()
         self.news.poll_nse()
         if not self.active():
             self.stats["feed"] = "paused (outside market hours)" if setting("TRACKER_ENABLED") else "disabled"
             self._drain_events()
             return
         self.choose_provider()
+        if hasattr(self.p, "available") and not self.p.available():
+            # no usable price feed (e.g. trkProvider=upstox without token.json, kept that way so the tracker
+            # never competes with the bot for the Dhan quote budget): news, Feeder, results and Dhan Pro
+            # run in their own threads; skip the price work instead of failing every second
+            self.stats["feed"] = f"no price feed: {self.p.name} not connected (news / results still update)"
+            self.stats["errors"].pop("main", None)
+            self._drain_events()
+            return
         if now - self._t_master > 3600 or not self.u.stocks:
             self._t_master = now
             self.u.build(self.p.load_rows())
@@ -808,6 +891,9 @@ class StockOptionsTracker:
             cur["ts"] = ts
             self.stats["ticks"] += 1
             if f.get("oi") is not None:
+                b = self.oib()
+                if b is not None:
+                    b.record(key, f["oi"], self._day, self._final)
                 ev = self.det.on_oi(key, f["oi"], ts, fm["lot"])
                 if ev:
                     ev["symbol"] = fm["symbol"]
@@ -845,6 +931,9 @@ class StockOptionsTracker:
                 self._trend_event(e, m["symbol"], m, ts)
             self._ath_check(key, m, cur, ts)
         if new_oi:
+            b = self.oib()
+            if b is not None:
+                b.record(key, oi, self._day, self._final)
             ev = self.det.on_oi(key, oi, ts, m["lot"])
             if ev:
                 put(ev)
@@ -891,6 +980,11 @@ class StockOptionsTracker:
         lv = lv if lv is not None else self.latest.get(key, {})
         if lv.get("prev_oi"):
             return lv["prev_oi"]
+        b = self._oib.get(self.p.name) if self.p is not None else None
+        if b is not None:                 # same feed's own last OI from an earlier day (never mix sources)
+            v = b.prev(key, self._day)
+            if v:
+                return v
         hc = self.hist_of(key)
         return hc.get("prev_oi") if hc else None
 
@@ -1684,14 +1778,19 @@ class StockOptionsTracker:
                 per[m["symbol"]] += 1
         p = self.p
         today = now_ist().strftime("%Y-%m-%d")
-        return {"enabled": bool(setting("TRACKER_ENABLED")), "active": self.active(),
+        active = self.active()
+        if not active:   # the main loop may be mid-tick; never show a stale "polling" feed while paused
+            self.stats["feed"] = "paused (outside market hours)" if setting("TRACKER_ENABLED") else "disabled"
+        return {"enabled": bool(setting("TRACKER_ENABLED")), "active": active,
                 "provider": p.name if p else None, "live_limit": p.limit if p else None,
                 "dhan_available": self.providers["dhan"].available() if "dhan" in self.providers else False,
                 "dhan_error": getattr(self.providers.get("dhan"), "fatal", None)
                 or getattr(self.providers.get("dhan_rest"), "fatal", None),
                 "dhan_rest": dict(self.providers["dhan_rest"].stats) if "dhan_rest" in self.providers else None,
                 "pro": self.pro.status() if self.pro else None,
+                "oi_base": {k: len(b) for k, b in self._oib.items()},
                 "feeder": self.feeder.status() if self.feeder else None,
+                "results": self.results.status() if self.results else None,
                 "stocks_in_master": len(self.u.stocks), "stocks_tracked": len(per),
                 "instruments_tracked": n, "instruments_live": nl, "underlyings_live": len(self.ukeys),
                 "futures_live": len(self.fut_meta),

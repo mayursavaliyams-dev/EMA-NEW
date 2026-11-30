@@ -167,6 +167,19 @@ class DhanProvider:
         c = self.creds()
         return bool(c.get("access_token") and c.get("client_id")) and not self.fatal
 
+    def auto_ok(self):
+        """May trkProvider=auto pick Dhan? Only with explicit creds (dhan.json or passed in).
+        DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN env vars alone are NOT enough: a live bot on the same
+        account may own them and all 5 Dhan WS connections (a 6th -> error 805 kicks the bot)."""
+        if self._creds:
+            return self.available()
+        try:
+            with open(DHAN_CRED_PATH, "r", encoding="utf-8") as f:
+                has_file = bool(json.load(f).get("access_token"))
+        except Exception:
+            has_file = False
+        return has_file and self.available()
+
     def _h(self):
         c = self.creds()
         return {"access-token": c.get("access_token", ""), "client-id": str(c.get("client_id", "")),
@@ -618,11 +631,15 @@ class DhanRestProvider(DhanProvider):
         t0, got = time.monotonic(), 0
         for body in self.batches(keys):
             if self.fatal or not self.is_active() or self.yielding():
-                break
+                # cut short (market closed / trkAlwaysOn off / auth stop / yielding to the bot): not a
+                # full refresh, so leave cycles / instruments / last_cycle_sec showing the last complete pass
+                if self.fatal or not self.is_active():
+                    self.state = "idle" if not self.fatal else "stopped"
+                return got
             try:
                 q = self._quote(body)
             except RateLimited:
-                break
+                return got
             except Exception as e:
                 self.stats["errors"] += 1
                 self.stats["last_error"] = f"{type(e).__name__}: {e}"[:200]
@@ -653,7 +670,8 @@ class DhanRestProvider(DhanProvider):
             self.state = "polling"
             if self.cycle() and not self.yielding():
                 self._yield_level = max(0, getattr(self, "_yield_level", 0) - 1)    # a clean pass earns trust back
-            self._status()
+            if self.is_active() or self.fatal:
+                self._status()     # after a cut-short pass the tracker shows "paused" instead
 
 
 # ======================================================================

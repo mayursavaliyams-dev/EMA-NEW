@@ -44,7 +44,7 @@ ALIASES = {
     "BAJFINANCE": ["Bajaj Finance"], "BAJAJFINSV": ["Bajaj Finserv"], "BAJAJ-AUTO": ["Bajaj Auto"], "JIOFIN": ["Jio Financial", "Jio Finance"],
     "SHRIRAMFIN": ["Shriram Finance"], "CHOLAFIN": ["Cholamandalam"], "MUTHOOTFIN": ["Muthoot Finance"], "MANAPPURAM": ["Manappuram"],
     "LICHSGFIN": ["LIC Housing"], "LICI": ["LIC", "Life Insurance Corporation"], "SBILIFE": ["SBI Life"], "HDFCLIFE": ["HDFC Life"],
-    "ICICIPRULI": ["ICICI Prudential Life", "ICICI Pru Life"], "ICICIGI": ["ICICI Lombard"], "HDFCAMC": ["HDFC AMC", "HDFC Asset"],
+    "ICICIPRULI": ["ICICI Prudential Life", "ICICI Pru Life"], "ICICILIFE": ["ICICI Prudential Life", "ICICI Pru Life"], "ICICIGI": ["ICICI Lombard"], "HDFCAMC": ["HDFC AMC", "HDFC Asset"],
     "PFC": ["Power Finance Corporation", "PFC"], "RECLTD": ["REC Ltd", "REC Limited", "REC"], "IRFC": ["IRFC", "Indian Railway Finance"],
     "LT": ["Larsen & Toubro", "Larsen and Toubro", "L&T"], "M&M": ["Mahindra & Mahindra", "Mahindra and Mahindra", "M&M"],
     "MARUTI": ["Maruti Suzuki", "Maruti"], "TATAMOTORS": ["Tata Motors"], "TMPV": ["Tata Motors"], "TATASTEEL": ["Tata Steel"],
@@ -62,7 +62,7 @@ ALIASES = {
     "LUPIN": ["Lupin"], "AUROPHARMA": ["Aurobindo"], "ZYDUSLIFE": ["Zydus"], "TORNTPHARM": ["Torrent Pharma"], "BIOCON": ["Biocon"],
     "APOLLOHOSP": ["Apollo Hospitals"], "MAXHEALTH": ["Max Healthcare"], "FORTIS": ["Fortis"],
     "HEROMOTOCO": ["Hero MotoCorp", "Hero Moto"], "EICHERMOT": ["Eicher Motors", "Royal Enfield"], "TVSMOTOR": ["TVS Motor"],
-    "ASHOKLEY": ["Ashok Leyland"], "BOSCHLTD": ["Bosch"], "MOTHERSON": ["Motherson"], "BHARATFORG": ["Bharat Forge"],
+    "ASHOKLEY": ["Ashok Leyland"], "BOSCHLTD": ["Bosch"], "MOTHERSON": ["Samvardhana Motherson", "Motherson"], "BHARATFORG": ["Bharat Forge"],
     "HINDALCO": ["Hindalco"], "JSWSTEEL": ["JSW Steel"], "JINDALSTEL": ["Jindal Steel"], "SAIL": ["SAIL", "Steel Authority"],
     "VEDL": ["Vedanta"], "HINDZINC": ["Hindustan Zinc"], "NMDC": ["NMDC"], "NATIONALUM": ["Nalco", "National Aluminium"],
     "ASIANPAINT": ["Asian Paints"], "PIDILITIND": ["Pidilite"], "DMART": ["DMart", "Avenue Supermarts"], "NYKAA": ["Nykaa"],
@@ -73,7 +73,8 @@ ALIASES = {
     "PERSISTENT": ["Persistent Systems"], "COFORGE": ["Coforge"], "MPHASIS": ["Mphasis"], "KPITTECH": ["KPIT"], "OFSS": ["Oracle Financial"],
     "CDSL": ["CDSL"], "BSE": ["BSE Ltd", "BSE shares"], "MCX": ["MCX shares", "MCX share", "MCX stock", "MCX Q2", "MCX Q3", "Multi Commodity Exchange"],
     "MOTILALOFS": ["Motilal Oswal Financial", "MOFSL shares", "Motilal Oswal shares"], "ANGELONE": ["Angel One"],
-    "UPL": ["UPL"], "PIIND": ["PI Industries"], "SRF": ["SRF"], "DEEPAKNTR": ["Deepak Nitrite"], "TIINDIA": ["Tube Investments"],
+    "UPL": ["UPL Ltd", "UPL Limited", "UPL shares", "UPL share", "UPL stock", "UPL's", "UPL Q1", "UPL Q2", "UPL Q3", "UPL Q4",
+            "UPL Corp", "UPL SAS", "Advanta Enterprises"], "PIIND": ["PI Industries"], "SRF": ["SRF"], "DEEPAKNTR": ["Deepak Nitrite"], "TIINDIA": ["Tube Investments"],
     "APLAPOLLO": ["APL Apollo"], "JSWENERGY": ["JSW Energy"], "SUZLON": ["Suzlon"], "INOXWIND": ["Inox Wind"], "WAAREEENER": ["Waaree"],
     "PREMIERENE": ["Premier Energies"], "ATHERENERG": ["Ather Energy"], "HYUNDAI": ["Hyundai Motor India"], "KAYNES": ["Kaynes"],
     "GVT&D": ["GE Vernova T&D", "GE T&D India"], "ENRIN": ["Siemens Energy India"], "SUPREMEIND": ["Supreme Industries"],
@@ -89,14 +90,39 @@ FOREIGN = r"(\bXetra\b|\bEUR\s?\d|\bNYSE:|\bNasdaq:|\(NYSE|\(NASDAQ|\bForm 4\b|\
 NO_BARE = {"IDEA", "TITAN", "TRENT", "OIL", "SAIL", "BEL", "HAL", "LT", "PNB", "REC", "BSE", "MCX", "ABB", "UPL", "SRF", "DLF",
            "GAIL", "IOC", "PFC", "ITC", "BDL", "CDSL", "NHPC", "NTPC", "NMDC", "LICI", "IRFC", "BHEL", "VI"}
 _SUFFIX = {"LTD", "LIMITED", "LT", "CO", "CORP", "CORPORATION", "COMPANY", "INDIA", "THE", "OF", "AND", "&", "SERV", "SERVICES",
-           "INDUSTRIES", "IND", "ENTERPRISES", "HOLDINGS", "(INDIA)", "PVT", "PRIVATE"}
+           "INDUSTRIES", "IND", "ENTERPRISES", "HOLDINGS", "(INDIA)", "PVT", "PRIVATE", "INTERNATIONAL", "INTL"}
+
+# Same name, different meaning (checked on the whole title, source included). Seen on DP545, 30-11-2026:
+# "serious UPL injury" (Ukrainian Premier League), "GST ... ITC Amendment" (input tax credit),
+# "Lupin, Das Boot scribe to adapt ... novel" (TV series), "Siemens appoints ... - Utilities Middle East",
+# "Siemens Energy surges" (German Siemens Energy AG), "e-bike with Bosch SX", "Bosch ... Amazon DSP ROAS",
+# "Cops pose as Zomato delivery boys".
+OTHER_MEANING = {
+    "UPL": r"\b(football|league|injur\w*|match|goal|club|striker|midfielder|coach|Shakhtar|Dynamo|Ukrain\w*|premier league)\b",
+    # (a bare "GST" is not enough: "ITC rises after GST cut on cigarettes" is ITC news)
+    "ITC": r"\b(input tax|tax credit|ITC (amendment|claims?|reversal|mismatch|refunds?|eligibility|availment|rules?)|claim ITC|avail ITC|GSTR-?\d*)\b",
+    "LUPIN": r"\b(netflix|series|season|episode|novel|scribe|adapt\w*|drama|heist|omar sy|arsène|arsene|thriller|ACT4)\b",
+    "SIEMENS": r"(Siemens Energy(?!\s+India)|Siemens AG|Healthineers|Siemens Mobility(?!\s+India)|Middle East|Germany|German|Munich|Erlangen)",
+    "BOSCHLTD": r"(e-?bikes?|Bosch SX|Bosch Rexroth|Bosch (home|appliances?|power tools)|Amazon DSP|ROAS|GmbH|Stuttgart)",
+    "ETERNAL": r"\b(delivery (boy|agent|executive|partner|rider)s?|cops|police|pose[sd]? as)\b",
+    "SWIGGY": r"\b(delivery (boy|agent|executive|partner|rider)s?|cops|police|pose[sd]? as)\b",
+}
+# Notices that name a listed company but carry no news for its stock.
+NOTICE = r"\b(recruitment|vacanc(y|ies)|apply online|admit card|exam date|result for posts|job openings?|bank holidays?|banks? (to )?remain closed|branch closures?)\b"
+# A company named as the CUSTOMER of someone else's order ("BEML bags order from Coal India",
+# "Jindal wins two ONGC contracts") is not news for that company's stock.
+_CUSTOMER_BEFORE = r"\b(from|by)\s+(the\s+)?$"
+_CUSTOMER_AFTER = r"^('s)?\s+(\d+[\s-]*(year|yr|month)s?\s+)?(order|contract|tender|project)s?\b"
+_WIN = r"\b(wins?|won|winning|bags?|bagged|secures?|secured|securing|bags|receives?|received|gets?|bagging|order win|l1)\b"
 _GENERIC = {"BANK", "FINANCE", "POWER", "ENERGY", "STEEL", "MOTORS", "MOTOR", "CEMENT", "CEMENTS", "PHARMA", "PHARMACEUTICALS",
             "LABS", "LAB", "TECHNOLOGIES", "SYSTEMS", "INFRA", "INFRASTRUCTURE", "CAPITAL", "INSURANCE", "LIFE", "GENERAL",
             "HOUSING", "ELECTRONICS", "CHEMICALS", "AUTO", "METALS", "GAS", "OIL", "INDIAN", "NATIONAL", "BHARAT", "HINDUSTAN",
             "TATA", "ADANI", "BAJAJ", "JSW", "GODREJ", "HDFC", "ICICI", "SBI", "MAHINDRA", "UNITED", "NEW", "GLOBAL", "STATE"}
 
 CATEGORIES = [   # (category, regex) — first match wins
-    ("results", r"\b(q[1-4]|quarter|results?|net profit|profit|revenue|ebitda|earnings|margin|guidance|pat)\b"),
+    ("order", r"\b(auction|bid|bidding|tender) results?\b"),
+    ("corp", r"\b(esops?|esos|esps|rsus?|allots?|allotment|allotted)\b"),
+    ("results",r"\b(q[1-4]|quarter|results?|net profit|profit|revenue|ebitda|earnings|margin|guidance|pat)\b"),
     ("order", r"\b(order|orders|contract|bags|wins|won|secures|secured|tender|l1 bidder|loi)\b"),
     ("deal", r"\b(acquir\w*|acquisition|merger|merge|stake|block deal|bulk deal|divest\w*|buyout|joint venture|jv|qip|ofs|fund ?rais\w*|preferential)\b"),
     ("broker", r"\b(target price|price target|upgrade[sd]?|downgrade[sd]?|buy rating|sell rating|overweight|underweight|outperform|underperform|initiates|coverage|brokerage|jefferies|morgan stanley|goldman|nomura|clsa|citi|jpmorgan|ubs|bernstein|motilal|kotak institutional)\b"),
@@ -170,6 +196,21 @@ class NewsFilter:
         head = re.sub(r"\s+-\s+[^-]{2,60}$", "", title)[:40]
         return any(rx.match(head) for rx, s, _ in self._pats if s == sym)
 
+    def _customer(self, title, sym):
+        """The stock is named only as the customer of another company's order/contract."""
+        t = re.sub(r"\s+-\s+[^-]{2,60}$", "", title or "")
+        if not re.search(_WIN, t, re.I) or self._leads(t, sym):
+            return False
+        for b in self._block:
+            t = b.sub(" ", t)
+        for rx, s, _ in self._pats:
+            if s != sym:
+                continue
+            for m in rx.finditer(t):
+                if re.search(_CUSTOMER_BEFORE, t[:m.start()][-24:], re.I) or re.search(_CUSTOMER_AFTER, t[m.end():][:40], re.I):
+                    return True
+        return False
+
     def _name_only(self, title):
         """'Adani Green Energy Ltd (541450)' — an exchange filing title with no information."""
         t = re.sub(r"\s+-\s+[^-]{2,60}$", "", title)
@@ -227,6 +268,20 @@ class NewsFilter:
         syms = self.match(title)
         if not syms:
             self.stats["no F&O stock in headline"] += 1
+            return None
+        if re.search(NOTICE, title, re.I):
+            self.stats["notice (jobs / holidays)"] += 1
+            return None
+        why = None
+        for s in list(syms):
+            if OTHER_MEANING.get(s) and re.search(OTHER_MEANING[s], title, re.I):
+                syms.remove(s)
+                why = why or "other meaning of the name"
+            elif self._customer(title, s):
+                syms.remove(s)
+                why = why or "customer of another company's order"
+        if not syms:
+            self.stats[why] += 1
             return None
         if len(syms) > 3 or (re.search(MARKET_WIDE, title, re.I) and (len(syms) > 1 or not self._leads(title, syms[0]))):
             self.stats["market-wide summary"] += 1

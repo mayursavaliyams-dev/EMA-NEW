@@ -25,6 +25,8 @@ from trackers import providers as P
 TMP = tempfile.mkdtemp()
 T.ALERTS_PATH = os.path.join(TMP, "alerts.json")          # never touch real data
 T.TRENDS_PATH = os.path.join(TMP, "trends.json")
+T.OIB_DIR = TMP
+T.RESULTS_PATH = os.path.join(TMP, "results.json")
 SET = dict(T.SETTINGS, trkAlwaysOn=True)
 T.setting = lambda k: SET[k]
 IST = T.IST
@@ -533,6 +535,37 @@ def test_dhan_rest():
     finally:
         srv.close()
 
+    # trkAlwaysOn switched off mid-pass (seen on DP545): the cut-short pass is not counted as a
+    # "full refresh", and status() says paused at once instead of a stale "polling" text
+    srv = _FakeDhanHttp()
+    try:
+        d = R(per_sec=50, creds={"client_id": "1100", "access_token": "tok"}, api=srv.url)
+        d.set_subscription(keys)
+        d.cycle()
+        full = dict(d.stats)
+        calls = {"n": 0}
+        def flip():
+            calls["n"] += 1
+            return calls["n"] <= 1          # active for the first batch only
+        d.is_active = flip
+        n = d.cycle()
+        check("dhan_rest: pass cut short by pause -> not counted as a full refresh",
+              n == 1000 and d.stats["cycles"] == full["cycles"] and d.stats["last_cycle_sec"] == full["last_cycle_sec"]
+              and d.stats["instruments"] == 2500 and d.state == "idle", f"({n}, {d.stats})")
+        t = T.StockOptionsTracker(None, FakeNews(), detector=T.Detector(get=lambda k: SET[k]),
+                                  providers={"dhan_rest": d}, history=False, context=False, extra=False)
+        t.stats["feed"] = d.status_text()
+        old_mw, SET["trkAlwaysOn"] = T.market_window, False
+        T.market_window = lambda n=None: False
+        try:
+            st = t.status()
+            check("dhan_rest: status() shows paused right after trkAlwaysOn is turned off",
+                  st["active"] is False and st["feed"].startswith("paused"), f"({st['feed']})")
+        finally:
+            T.market_window, SET["trkAlwaysOn"] = old_mw, True
+    finally:
+        srv.close()
+
     # tracker picks dhan_rest on auto and puts all 25,000 strikes + stocks + futures on it
     srv = _FakeDhanHttp()
     try:
@@ -649,6 +682,92 @@ def test_dhan_pro():
     check("pro: trend_label edge cases", DP.trend_label(None, {}) is None
           and DP.trend_label(100, {"EMA_20": 99, "EMA_50": 98, "ADX_14": 10}) == "UP (weak)")
 
+    # live reply shapes seen on DP545 (2026-11-28): technical names without the period, EMA as a
+    # list per period; news publishDate as a bare date. Both were dropped before.
+    live_tech = {"securityId": "2885", "timeframe": "15", "data": {
+        "RSI": {"value": 39.80691, "action": "Neutral"}, "ADX": {"value": 10.574911, "action": "Weak Trend"},
+        "EMA": [{"period": 20, "value": 1380.6318, "action": "Bearish"}, {"period": 50, "value": 1391.2, "action": "Bearish"}],
+        "ATR": {"value": 5.111526, "action": "Volatile"}, "MACD_HIST": {"value": -1.1111647, "action": "Bearish"}}}
+    pt = DP.parse_technical(live_tech)
+    check("pro technical (live shape): RSI/ADX/ATR without period + EMA list -> RSI_14, EMA_20, EMA_50 ...",
+          round(pt["RSI_14"], 2) == 39.81 and round(pt["ADX_14"], 2) == 10.57 and round(pt["ATR_14"], 2) == 5.11
+          and round(pt["EMA_20"], 2) == 1380.63 and pt["EMA_50"] == 1391.2 and round(pt["MACD_HIST"], 2) == -1.11, f"({pt})")
+    check("pro technical (live shape): trend label works again",
+          DP.trend_label(1375.0, {k: round(v, 2) for k, v in pt.items()}) == "DOWN (weak)")
+    now = datetime(2026, 11, 28, 17, 5, tzinfo=IST)
+    live_news = {"data": {"latestNews": [
+        {"newsObject": {"overallSentiment": "positive", "title": "Craftsman to acquire EATA", "text": "x"},
+         "category": "COMPANIES", "publishDate": "2026-11-28", "smSymbol": "CRAFTSMAN"},
+        {"newsObject": {"overallSentiment": "negative", "title": "Older item", "text": ""},
+         "category": "COMPANIES", "publishDate": "2026-11-27", "smSymbol": "CRAFTSMAN"}]}}
+    ln = DP.DhanPro.parse_news(live_news, now=now)
+    check("pro news (live shape): date-only publishDate kept, lowercase sentiment, today = first seen",
+          len(ln) == 2 and ln[0]["sentiment"] == "POSITIVE" and ln[0]["ts"] == now.timestamp()
+          and ln[1]["time"].startswith("2026-11-27T15:30") and ln[1]["sent"] == -1, f"({[(x['time'], x['sentiment']) for x in ln]})")
+    p2 = DP.DhanPro(lambda: {"client_id": "1", "access_token": "t"})
+    today = datetime.now(IST)                          # inside the 36 h keep window whatever day the test runs
+    recent = json.loads(json.dumps(live_news))
+    recent["data"]["latestNews"][0]["publishDate"] = today.strftime("%Y-%m-%d")
+    recent["data"]["latestNews"][1]["publishDate"] = today.strftime("%Y-%m-%d %H:%M:%S")
+    p2._post = lambda *a, **k: recent
+    p2.poll_news()
+    first = {k: v["ts"] for k, v in p2.news.items()}
+    time.sleep(0.01)
+    p2.poll_news()
+    check("pro news (live shape): same headline on the next poll keeps one entry and its first-seen time",
+          len(p2.news) == 2 and {k: v["ts"] for k, v in p2.news.items()} == first)
+
+
+def test_oi_baseline():
+    """Previous-day OI comes from the same feed (Dhan), not NSE bhavcopy, so the first tick of the
+    day never shows a fake build-up (DP545, 28-11: HDFCBANK Dec FUT Dhan 246,262,250 vs bhavcopy
+    235,474,200 = +4.6%)."""
+    from trackers.oi_base import OiBaseline
+
+    class FakeHist:                                   # bhavcopy says something different
+        loaded_at, status = 1, "fake"
+
+        def contract(self, tok):
+            return {"prev_oi": 235_474_200}
+
+    fri_close, fri_noon = datetime(2026, 11, 27, 15, 28, tzinfo=IST), datetime(2026, 11, 27, 12, 0, tzinfo=IST)
+    mon = datetime(2026, 11, 30, 9, 16, tzinfo=IST)
+    for f in os.listdir(TMP):
+        if f.startswith("oi_base_"):
+            os.remove(os.path.join(TMP, f))
+    t, p, n = make(FakeProvider("dhan_rest", 26000))
+    t.hist = FakeHist()
+    t.rebalance()
+    fk = next(k for k, v in t.fut_meta.items() if v["front"])
+    ok, ok2 = sorted(t.sel)[:2]
+    t._clock(fri_noon)
+    t.on_data(ok2, {"oi": 777, "ltp": 5.0})           # only seen at noon: never a baseline
+    t._clock(fri_close)
+    t.on_data(fk, {"oi": 246_262_250, "ltp": 861.4})
+    t.on_data(ok, {"oi": 1000, "ltp": 10.0})
+    check("oi baseline: on the same day the feed's value is not yet a baseline (bhavcopy used)",
+          t.prev_oi(fk) == 235_474_200)
+    t._clock(mon)
+    check("oi baseline: next trading day prev OI = the feed's own close, not bhavcopy",
+          t.prev_oi(fk) == 246_262_250 and t.prev_oi(ok) == 1000, f"({t.prev_oi(fk)}, {t.prev_oi(ok)})")
+    check("oi baseline: a day the tracker left before the close falls back to bhavcopy",
+          t.prev_oi(ok2) == 235_474_200)
+    t.on_data(fk, {"oi": 246_300_000, "ltp": 862.0})
+    check("oi baseline: today's ticks keep yesterday's close as the baseline", t.prev_oi(fk) == 246_262_250)
+    t.save_oib(force=True)
+    t2, p2, n2 = make(FakeProvider("dhan_rest", 26000))
+    t2.hist = FakeHist()
+    t2.oib()
+    t2._clock(mon)
+    check("oi baseline: saved and reloaded after a restart (per provider file)",
+          os.path.exists(os.path.join(TMP, "oi_base_dhan_rest.json")) and t2.prev_oi(fk) == 246_262_250
+          and t2.status()["oi_base"].get("dhan_rest", 0) >= 3)
+    b = OiBaseline(os.path.join(TMP, "x.json"))
+    b.record("K", 10, "2026-11-27", True)
+    b.record("K", 11, "2026-11-28", False)            # Saturday poll that never reached a close flag
+    check("oi baseline: an unfinished later day gives no stale older baseline",
+          b.prev("K", "2026-11-30") is None and b.prev("K", "2026-11-28") == 10)
+
 
 def test_feeder():
     """Feeder.co: F&O headline filter on real headlines, MCP client (SSE, session, token refresh), news hub."""
@@ -659,12 +778,19 @@ def test_feeder():
              "M&M": "MAHINDRA & MAHINDRA LTD", "SIEMENS": "SIEMENS LTD", "ITC": "ITC LTD", "LUPIN": "LUPIN LTD",
              "BRITANNIA": "BRITANNIA INDUSTRIES LTD", "ZYDUSLIFE": "ZYDUS LIFESCIENCES LTD", "ADANIGREEN": "ADANI GREEN ENERGY LTD",
              "COFORGE": "COFORGE LIMITED", "TATASTEEL": "TATA STEEL LIMITED", "APLAPOLLO": "APL APOLLO TUBES LTD",
-             "BAJAJ-AUTO": "BAJAJ AUTO LIMITED", "GVT&D": "GE VERNOVA T&D INDIA LTD", "LICI": "LIFE INSURA CORP OF INDIA"}
+             "BAJAJ-AUTO": "BAJAJ AUTO LIMITED", "GVT&D": "GE VERNOVA T&D INDIA LTD", "LICI": "LIFE INSURA CORP OF INDIA",
+             "HDFCBANK": "HDFC BANK LTD", "NTPC": "NTPC LTD", "COALINDIA": "COAL INDIA LTD", "UPL": "UPL LIMITED",
+             "SBIN": "STATE BANK OF INDIA", "BOSCHLTD": "BOSCH LIMITED", "ETERNAL": "ETERNAL LIMITED",
+             "MOTHERSON": "SAMVARDHANA MOTHERSON INTERNATIONAL LTD", "ENRIN": "SIEMENS ENERGY INDIA LTD"}
     f = FN.NewsFilter(names)
     now = datetime.now(IST).strftime("%Y-%m-%dT%H:%M:%S+05:30")
     P = lambda t, i=0: {"uuid": f"u{i}", "title": t, "published": now, "feed_title": "X — plain", "link": "https://x"}
-    keep = [("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - The Blunt Times", ["ONGC"], "order", 1),
-            ("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Equitypandit", ["LUPIN"], "price", 1),
+    keep = [("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Equitypandit", ["LUPIN"], "price", 1),
+            ("ONGC bags Rs 5,000 crore contract from Reliance - Mint", ["ONGC"], "order", 1),
+            ("ITC shares rise after GST cut on cigarettes - Moneycontrol", ["ITC"], "price", None),
+            ("Siemens Ltd bags order from Indian Railways - ET", ["SIEMENS"], "order", 1),
+            ("HDFC Bank Allots 11.95 Lakh Shares Under ESOP/RSU | Paid-up Capital Rises - PSU Connect", ["HDFCBANK"], "corp", None),
+            ("NTPC Green announces 3.3 GWh BESS auction results - Indian Infrastructure Magazine", ["NTPC"], "order", None),
             ("Britannia Industries Q4FY26 & FY26 Results: Sales Up 7.1%, Net Profit Rises 21.6% - scanx", ["BRITANNIA"], "results", 1),
             ("Zydus Lifesciences to acquire Sintetica SA for CHF 190 million - Business Upturn", ["ZYDUSLIFE"], "deal", 0),
             ("Why Bajaj Auto workers are threatening strike at Chakan plant - NewsBytes", ["BAJAJ-AUTO"], "other", -1),
@@ -687,7 +813,24 @@ def test_feeder():
             ("Midcap Segment Shines with 0.98% Gain Led by ITC Hotels; Coforge Lags - MarketsMojo", "market-wide summary"),
             ("Adani Green Energy Ltd (541450)", "name-only filing"),
             ("[코]딥커머스 분기보고서(일반법인)(2026.09)", "non-English"),
-            ("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - Another Site", "duplicate")]
+            ("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Another Site", "duplicate"),
+            # live misses on DP545, 30-11-2026: the customer of someone else's order, other meanings, notices
+            ("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - The Blunt Times",
+             "customer of another company's order"),
+            ("BEML Wins ₹320 Crore Coal India Order, Mining Dumper Deal Includes Maintenance - Free Press Journal",
+             "customer of another company's order"),
+            ("Jindal Group Shares Jump 16% After Winning Two 3-Year ONGC Contracts - FlipItMoney", "customer of another company's order"),
+            ("GST Alert: Last Day to Submit Feedback on Proposed GST Liability & ITC Amendment Mechanism", "other meaning of the name"),
+            ("Lupin, Das Boot scribe to adapt Tim Leach Icelandic novel for ACT4 - C21media", "other meaning of the name"),
+            ("Siemens appoints Faisal Kazi - Utilities Middle East", "other meaning of the name"),
+            ("Siemens Energy surges 8%, up 5th straight day; brokerages remain upbeat", "other meaning of the name"),
+            ("Lightweight E-Bike: Centurion Speeddrive R1000 with Bosch SX - Basic Tutorials", "other meaning of the name"),
+            ("Nagpur Cops Pose as Zomato Delivery Boys to Bust ₹2.87-Cr Cyber Fraud - Nagpur Today", "other meaning of the name"),
+            ("Vladyslav Babohlo addresses Ihor Krasnopir after serious UPL injury - 112.ua", "no F&O stock in headline"),
+            ("SBI Rajbhasha Adhikari Recruitment 2026 Out, Apply Online for 21 Posts Till 20 Dec - Career Power", "notice (jobs / holidays)"),
+            ("Banks to remain closed for 17 days in December 2026: Full state-wise list of SBI, HDFC, ICICI branch closures",
+             "notice (jobs / holidays)"),
+            ("Samvardhana Motherson International Ltd (731355)", "name-only filing")]
     bad = []
     for i, (t, why) in enumerate(drop):
         before = f.stats[why]
@@ -701,7 +844,8 @@ def test_feeder():
           f.accept(P(keep[0][0], 0)) is None and dict(f.stats) == n0 and f.seen[FN._norm(keep[0][0])]["copies"] == 2)
 
     # ---- fake Feeder MCP server: 401 -> refresh, session id, SSE tool result ----
-    box = {"tok": "new", "calls": [], "posts": [P(keep[1][0], 1), P("Trent Bridge stadium news", 2), P(keep[2][0], 3)]}
+    kt = lambda sym: next(k[0] for k in keep if k[1] == [sym])
+    box = {"tok": "new", "calls": [], "posts": [P(kt("LUPIN"), 1), P("Trent Bridge stadium news", 2), P(kt("BRITANNIA"), 3)]}
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -777,6 +921,100 @@ def test_feeder():
     check("feeder: no feeder.json -> off, no error", not FN.FeederNews(os.path.join(TMP, "none.json")).available())
 
 
+def test_results():
+    """Quarterly results from NSE XBRL filings: parse, F&O match, QoQ / YoY, revisions, news hub."""
+    from trackers import results as RS
+
+    def xbrl(sym, start, end, rev, pat, eps, nature="Consolidated", life=False):
+        rv = f'<in-capmkt:NetPremiumIncome contextRef="OneD">{rev}</in-capmkt:NetPremiumIncome>' if life else \
+             f'<in-bse-fin:RevenueFromOperations contextRef="OneD" unitRef="INR">{rev}</in-bse-fin:RevenueFromOperations>'
+        pt = f'<in-capmkt:ProfitLossAfterTaxAndExtraordinaryItems contextRef="OneD">{pat}</in-capmkt:ProfitLossAfterTaxAndExtraordinaryItems>' if life else \
+             f'<in-bse-fin:ProfitLossForPeriod contextRef="OneD" unitRef="INR">{pat}</in-bse-fin:ProfitLossForPeriod>'
+        return (f'<x><in-bse-fin:Symbol contextRef="OneD">{sym}</in-bse-fin:Symbol>'
+                f'<in-bse-fin:NameOfTheCompany contextRef="OneD">X LTD</in-bse-fin:NameOfTheCompany>'
+                f'<in-bse-fin:NatureOfReportStandaloneConsolidated contextRef="OneD">{nature}</in-bse-fin:NatureOfReportStandaloneConsolidated>'
+                f'<in-bse-fin:DateOfStartOfReportingPeriod contextRef="OneD">{start}</in-bse-fin:DateOfStartOfReportingPeriod>'
+                f'<in-bse-fin:DateOfEndOfReportingPeriod contextRef="OneD">{end}</in-bse-fin:DateOfEndOfReportingPeriod>'
+                f'<in-bse-fin:DateOfStartOfReportingPeriod contextRef="FourD">2026-04-01</in-bse-fin:DateOfStartOfReportingPeriod>'
+                f'{rv}{pt}<in-bse-fin:BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations contextRef="OneD">{eps}'
+                f'</in-bse-fin:BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations></x>')
+
+    r = RS.parse_xbrl(xbrl("M&amp;M", "2026-07-01", "2026-09-30", 2825479000, 302638000, 25.22))
+    check("results: XBRL quarter parsed (symbol unescaped, rupees -> crore)",
+          r["symbol"] == "M&M" and r["quarter"] == "Q2 FY27" and r["revenue_cr"] == 282.55 and r["pat_cr"] == 30.26
+          and r["eps"] == 25.22 and r["nature"] == "Consolidated", str(r))
+    li = RS.parse_xbrl(xbrl("LICI", "2026-07-01", "2026-09-30", 1474331500000, 121147800000, 0, life=True))
+    check("results: life insurer tags (net premium, profit after tax)", li["revenue_cr"] == 147433.15 and li["pat_cr"] == 12114.78)
+    check("results: a half-year OneD is not a quarter", RS.parse_xbrl(xbrl("X", "2026-04-01", "2026-09-30", 1, 1, 1)) is None)
+    check("results: quarter labels follow the Indian FY",
+          RS.quarter_label("2026-06-30") == "Q1 FY27" and RS.quarter_label("2026-12-31") == "Q3 FY27" and RS.quarter_label("2027-03-31") == "Q4 FY27")
+    check("results: abbreviated broker names match the NSE company name",
+          RS.same_company("SUN PHARMACEUTICAL IND L", "Sun Pharmaceutical Industries Limited")
+          and RS.same_company("CROMPT GREA CON ELEC LTD", "Crompton Greaves Consumer Electricals Limited")
+          and RS.same_company("CENTRAL DEPO SER (I) LTD", "Central Depository Services (India) Limited")
+          and RS.same_company("MAHINDRA & MAHINDRA LTD", "Mahindra & Mahindra Limited")
+          and not RS.same_company("TATA STEEL LIMITED", "Tata Motors Limited"))
+    items = RS.parse_rss('<rss><item><title>Mahindra &amp; Mahindra Limited</title><link>https://a/1.xml</link>'
+                         '<pubDate>30-Nov-2026 13:05:47</pubDate></item><item><title>Precot Limited</title><link>https://a/2.xml</link>'
+                         '<pubDate>30-Nov-2026 12:00:00</pubDate></item></rss>')
+    check("results: NSE RSS items (title, xbrl link, filed time)", len(items) == 2 and items[0][1] == "https://a/1.xml" and items[0][2])
+
+    class Http:
+        def __init__(self, pages):
+            self.pages, self.got = pages, []
+
+        def get(self, url):
+            self.got.append(url)
+            body = self.pages[url]
+
+            class R:
+                status_code, text = 200, body
+
+                def raise_for_status(self):
+                    pass
+            return R()
+
+    class Hub:
+        def __init__(self):
+            self.items = []
+
+        def add_external(self, it):
+            self.items.extend(it)
+    pages = {"https://a/q1.xml": xbrl("M&amp;M", "2026-04-01", "2026-06-30", 1000e7, 100e7, 8.0),
+             "https://a/py.xml": xbrl("M&amp;M", "2025-07-01", "2025-09-30", 900e7, 80e7, 6.4),
+             "https://a/q2.xml": xbrl("M&amp;M", "2026-07-01", "2026-09-30", 1100e7, 120e7, 9.6),
+             "https://a/q2s.xml": xbrl("M&amp;M", "2026-07-01", "2026-09-30", 700e7, 70e7, 5.0, nature="Standalone"),
+             "https://a/other.xml": xbrl("PRECOT", "2026-07-01", "2026-09-30", 1e7, 1e7, 1)}
+    http, hub = Http(pages), Hub()
+    res = RS.Results(os.path.join(TMP, "res_test.json"), http=http, news=hub)
+    names = {"M&M": "MAHINDRA & MAHINDRA LTD", "TCS": "TATA CONSULTANCY SERV LT"}
+    now = time.time()
+    feed = [("Mahindra & Mahindra Limited", "https://a/py.xml", now - 400 * 86400), ("Mahindra & Mahindra Limited", "https://a/q1.xml", now - 100 * 86400),
+            ("Precot Limited", "https://a/other.xml", now), ("Mahindra & Mahindra Limited", "https://a/q2s.xml", now - 60),
+            ("Mahindra & Mahindra Limited", "https://a/q2.xml", now - 30)]
+    n = res.ingest(feed, names, pause=0)
+    row = res.row("M&M")
+    check("results: only F&O company filings are read (others skipped by name)", n == 4 and "https://a/other.xml" not in http.got)
+    check("results: consolidated preferred; QoQ and YoY against the same report type",
+          row["quarter"] == "Q2 FY27" and row["nature"] == "Consolidated" and row["revenue_cr"] == 1100.0
+          and row["rev_qoq"] == 10.0 and row["pat_qoq"] == 20.0 and row["rev_yoy"] == 22.2 and row["pat_yoy"] == 50.0
+          and row["eps_yoy"] == 50.0 and row["margin_pct"] == 10.9, str(row))
+    pages["https://a/q2r.xml"] = xbrl("M&amp;M", "2026-07-01", "2026-09-30", 1110e7, 121e7, 9.7)
+    res.ingest([("Mahindra & Mahindra Limited", "https://a/q2r.xml", now)], names, pause=0, live=True)
+    check("results: a later revision replaces the quarter; seen files are not read twice",
+          res.row("M&M")["revenue_cr"] == 1110.0 and http.got.count("https://a/q2.xml") == 1)
+    check("results: no duplicate news for a revision", hub.items == [])
+    pages["https://a/q3.xml"] = xbrl("M&amp;M", "2026-10-01", "2026-12-31", 1200e7, 130e7, 10.4)
+    res.ingest([("Mahindra & Mahindra Limited", "https://a/q3.xml", now)], names, pause=0, live=True)
+    check("results: a new live result goes to the news hub (category results)",
+          len(hub.items) == 1 and hub.items[0]["symbol"] == "M&M" and hub.items[0]["category"] == "results"
+          and "Q3 FY27" in hub.items[0]["title"])
+    res.save()
+    res2 = RS.Results(os.path.join(TMP, "res_test.json"), http=http)
+    check("results: saved and reloaded", res2.row("M&M")["quarter"] == "Q3 FY27" and "https://a/q2.xml" in res2.seen
+          and [r["symbol"] for r in res2.table(names)] == ["M&M"])
+
+
 def test_news_relevance():
     from trackers.news import is_relevant, clean_name
     check("clean_name drops LIMITED", clean_name("RELIANCE INDUSTRIES LIMITED") == "Reliance Industries")
@@ -847,6 +1085,19 @@ def test_history():
           row["fut_streak"] == 6 and row["fut_run"] == "LB" and row["fut_run_days"] == 6 and row["fut_basis_pct"] is not None)
     sb = h.strike_build("ABC", 5)
     check("strikes where OI was built over 5 days", sb[0]["oi_chg"] == 2500 and sb[0]["opt"] == "CE")
+
+    # NSE re-issues an expired contract's token (seen on DP545: 117144 = IREDA Aug CE, then
+    # HDFCBANK Dec 860 CE; 14,811 live contracts lost their history)
+    old_exp = (today - timedelta(days=5)).strftime("%Y-%m-%d")
+    rd = [(ds[0], [("555", "OLDCO", old_exp, 120, "CE", 50, 40, 45, 44, 9999, 0, 10, 120)]),
+          (ds[1], [("555", "OLDCO", old_exp, 120, "CE", 60, 41, 46, 45, 9999, 0, 10, 120)])] + \
+         [(d, [("555", "NEWCO", exp, 860, "CE", 30 + i, 24, 25 + i, 25, 6000 + i * 100, 100, 20, 857)])
+          for i, d in enumerate(ds[2:])]
+    h2 = History(days=30, cache=fake_hist(rd), fetch=False).load(today)
+    c2 = h2.contract("555")
+    check("history: re-issued NSE token -> new contract keeps its own ATH / listing / prev OI",
+          c2 is not None and c2["listed"] == ds[2] and c2["ath"] == 33 and c2["atl"] == 24
+          and c2["prev_oi"] == 6300, f"({c2 and {k: c2[k] for k in ('listed', 'ath', 'atl', 'prev_oi')}})")
     return h
 
 
@@ -1132,12 +1383,49 @@ def test_board_fast_topn():
     check("5 top-strike views over 25,000 strikes < 0.5 s", time.perf_counter() - t0 < 0.5, f"({(time.perf_counter() - t0) * 1000:.0f} ms)")
 
 
+def test_auto_never_dhan_from_env_only():
+    """trkProvider=auto must NOT pick Dhan from DHAN_* env vars alone (live bot owns those + all 5 WS)."""
+    old_env = {k: os.environ.get(k) for k in ("DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN")}
+    old_path, old_prov = P.DHAN_CRED_PATH, SET["trkProvider"]
+    try:
+        os.environ["DHAN_CLIENT_ID"], os.environ["DHAN_ACCESS_TOKEN"] = "1100", "envtok"
+        P.DHAN_CRED_PATH = os.path.join(TMP, "no_dhan.json")
+        if os.path.exists(P.DHAN_CRED_PATH):
+            os.remove(P.DHAN_CRED_PATH)
+
+        def pick(mode, upstox=True):
+            SET["trkProvider"] = mode
+            d = P.DhanProvider()
+            d.start_feed = lambda *a: None
+            provs = {"dhan": d}
+            if upstox:
+                provs["upstox"] = FakeProvider("upstox")
+            t = T.StockOptionsTracker(None, FakeNews(), detector=T.Detector(get=lambda k: SET[k]),
+                                      providers=provs, history=False, context=False, extra=False)
+            return t.choose_provider().name, d
+        name, d = pick("auto")
+        check("auto + DHAN env vars only (no dhan.json) -> upstox", name == "upstox" and d.available())
+        check("explicit trkProvider=dhan still honours env vars", pick("dhan")[0] == "dhan")
+        with open(P.DHAN_CRED_PATH, "w", encoding="utf-8") as f:
+            json.dump({"client_id": "1100", "access_token": "filetok"}, f)
+        # auto prefers a working Upstox (never compete with a Dhan bot for the account's quote budget);
+        # with no Upstox, dhan.json lets auto use Dhan
+        check("auto + dhan.json + working Upstox -> upstox", pick("auto")[0] == "upstox")
+        check("auto + dhan.json, no Upstox -> dhan", pick("auto", upstox=False)[0] == "dhan")
+        check("trkProvider=upstox wins over dhan.json", pick("upstox")[0] == "upstox")
+    finally:
+        os.remove(P.DHAN_CRED_PATH) if os.path.exists(P.DHAN_CRED_PATH) else None
+        P.DHAN_CRED_PATH, SET["trkProvider"] = old_path, old_prov
+        for k, v in old_env.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_feeder, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
-               test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_speed]:
+               test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)
         fn()
     print(f"\nALL {len(PASS)} CHECKS PASSED")
