@@ -644,6 +644,133 @@ def test_dhan_pro():
           and DP.trend_label(100, {"EMA_20": 99, "EMA_50": 98, "ADX_14": 10}) == "UP (weak)")
 
 
+def test_feeder():
+    """Feeder.co: F&O headline filter on real headlines, MCP client (SSE, session, token refresh), news hub."""
+    import http.server
+    from trackers import feeder_news as FN
+    from trackers.news import NewsHub
+    names = {"ONGC": "OIL AND NATURAL GAS CORP", "TRENT": "TRENT LTD", "SUPREMEIND": "SUPREME INDUSTRIES LTD",
+             "M&M": "MAHINDRA & MAHINDRA LTD", "SIEMENS": "SIEMENS LTD", "ITC": "ITC LTD", "LUPIN": "LUPIN LTD",
+             "BRITANNIA": "BRITANNIA INDUSTRIES LTD", "ZYDUSLIFE": "ZYDUS LIFESCIENCES LTD", "ADANIGREEN": "ADANI GREEN ENERGY LTD",
+             "COFORGE": "COFORGE LIMITED", "TATASTEEL": "TATA STEEL LIMITED", "APLAPOLLO": "APL APOLLO TUBES LTD",
+             "BAJAJ-AUTO": "BAJAJ AUTO LIMITED", "GVT&D": "GE VERNOVA T&D INDIA LTD", "LICI": "LIFE INSURA CORP OF INDIA"}
+    f = FN.NewsFilter(names)
+    now = datetime.now(IST).strftime("%Y-%m-%dT%H:%M:%S+05:30")
+    P = lambda t, i=0: {"uuid": f"u{i}", "title": t, "published": now, "feed_title": "X — plain", "link": "https://x"}
+    keep = [("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - The Blunt Times", ["ONGC"], "order", 1),
+            ("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Equitypandit", ["LUPIN"], "price", 1),
+            ("Britannia Industries Q4FY26 & FY26 Results: Sales Up 7.1%, Net Profit Rises 21.6% - scanx", ["BRITANNIA"], "results", 1),
+            ("Zydus Lifesciences to acquire Sintetica SA for CHF 190 million - Business Upturn", ["ZYDUSLIFE"], "deal", 0),
+            ("Why Bajaj Auto workers are threatening strike at Chakan plant - NewsBytes", ["BAJAJ-AUTO"], "other", -1),
+            ("Retail Traders Chase APL Apollo-Tata Steel Swings With Leverage", ["TATASTEEL", "APLAPOLLO"], None, 0),
+            ("Meesho, Coforge, LIC, Adani Green Energy shares in focus as MSCI November rejig takes effect", ["COFORGE", "LICI", "ADANIGREEN"], "flows", None)]
+    ok = True
+    for i, (t, syms, cat, sent) in enumerate(keep):
+        it = f.accept(P(t, i))
+        good = it is not None and sorted(it["symbols"]) == sorted(syms) and (cat is None or it["category"] == cat) \
+            and (sent is None or it["sent"] == sent)
+        if not good:
+            print("   keep FAIL:", t, it and (it["symbols"], it["category"], it["sent"]))
+        ok = ok and good
+    check("feeder filter: real F&O headlines kept with right stock / category / sentiment", ok, f"({len(keep)})")
+    drop = [("mickey-arthur-criticizes-babar-azam-batting-2019-trent-bridge-innings Archives - TV ONE USA", "no F&O stock in headline"),
+            ("Supreme Court Urges High Courts To Ensure Timely Uploading Of Judgments/Orders", "no F&O stock in headline"),
+            ("Ospree Duty Free launches India's first M&M's Experience at Mumbai airport - ET Retail", "no F&O stock in headline"),
+            ("Siemens stock gains 1.41% to EUR 256.15 before Xetra - ad-hoc-news.de", "foreign listing"),
+            ("How Investors Are Reacting To GE Vernova (GEV) Raised Outlook And Buyback - Simply Wall St", "no F&O stock in headline"),
+            ("Midcap Segment Shines with 0.98% Gain Led by ITC Hotels; Coforge Lags - MarketsMojo", "market-wide summary"),
+            ("Adani Green Energy Ltd (541450)", "name-only filing"),
+            ("[코]딥커머스 분기보고서(일반법인)(2026.09)", "non-English"),
+            ("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - Another Site", "duplicate")]
+    bad = []
+    for i, (t, why) in enumerate(drop):
+        before = f.stats[why]
+        if f.accept(P(t, 100 + i)) is not None or f.stats[why] != before + 1:
+            bad.append(t[:50])
+    check("feeder filter: cricket / Supreme Court / M&M's / Siemens AG / GE Vernova US / market wrap / name-only / Korean / dup dropped",
+          not bad, str(bad))
+    check("feeder filter: duplicate counted on the kept story", f.seen[FN._norm(keep[0][0])]["copies"] == 2)
+    n0 = dict(f.stats)
+    check("feeder filter: same post re-read by an overlapping poll is ignored (not a new copy)",
+          f.accept(P(keep[0][0], 0)) is None and dict(f.stats) == n0 and f.seen[FN._norm(keep[0][0])]["copies"] == 2)
+
+    # ---- fake Feeder MCP server: 401 -> refresh, session id, SSE tool result ----
+    box = {"tok": "new", "calls": [], "posts": [P(keep[1][0], 1), P("Trent Bridge stadium news", 2), P(keep[2][0], 3)]}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json", hdr=None):
+            raw = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            for k, v in (hdr or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/token":
+                form = dict(x.split("=", 1) for x in raw.decode().split("&"))
+                box["refreshed"] = form.get("grant_type") == "refresh_token" and form.get("refresh_token") == "r1"
+                return self._send(200, json.dumps({"access_token": "new", "refresh_token": "r2", "expires_in": 3600}))
+            if self.headers.get("Authorization") != "Bearer " + box["tok"]:
+                return self._send(401, '{"error":"invalid_token"}')
+            j_ = json.loads(raw)
+            box["calls"].append((j_["method"], self.headers.get("Mcp-Session-Id")))
+            if j_["method"] == "initialize":
+                return self._send(200, json.dumps({"jsonrpc": "2.0", "id": j_["id"], "result": {"protocolVersion": "2025-06-18"}}),
+                                  hdr={"Mcp-Session-Id": "S1"})
+            if "id" not in j_:
+                return self._send(202, "")
+            txt = json.dumps({"posts": box["posts"]})
+            res = {"jsonrpc": "2.0", "id": j_["id"], "result": {"content": [{"type": "text", "text": txt}]}}
+            return self._send(200, "event: message\ndata: " + json.dumps(res) + "\n\n", "text/event-stream")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    cred = os.path.join(TMP, "feeder.json")
+    with open(cred, "w", encoding="utf-8") as fh:
+        json.dump({"access_token": "old", "refresh_token": "r1", "client_id": "c1"}, fh)
+    try:
+        cl = FN.FeederClient(cred, url=url + "/mcp", token_url=url + "/token")
+        fn = FN.FeederNews(cred, stocks=names, client=cl)
+        kept = fn.poll()
+        saved = json.load(open(cred, encoding="utf-8"))
+        check("feeder MCP: expired token refreshed and saved (no restart, no re-login)",
+              box.get("refreshed") and saved["access_token"] == "new" and saved["refresh_token"] == "r2")
+        check("feeder MCP: initialize -> session id reused -> tools/call get_posts (SSE reply parsed)",
+              [m for m, _ in box["calls"]][:3] == ["initialize", "notifications/initialized", "tools/call"]
+              and box["calls"][-1][1] == "S1" and fn.polls == 1 and not fn.error)
+        check("feeder: poll keeps only F&O headlines", sorted(i["symbol"] for i in kept) == ["BRITANNIA", "LUPIN"], str([i["symbol"] for i in kept]))
+        hub = NewsHub()
+        fp = FakeProvider()
+        t = T.StockOptionsTracker(None, hub, detector=T.Detector(get=lambda k: SET[k]), providers={"upstox": fp},
+                                  history=False, context=False, extra=False, pro=False, feeder=fn)
+        t.u.build([dict(r, symbol="LUPIN", name="LUPIN LTD") for r in fp.load_rows()[:120]])
+        fn.filter.seen.clear()
+        box["posts"].append(P("Lupin gets USFDA approval for generic drug - ET", 4))
+        t.feeder_once()
+        hn = hub.news_for("LUPIN", "LUPIN LTD", fetch=False)
+        check("feeder: kept news reaches the alert news hub (with category + sentiment)",
+              any(i["source"].startswith("Feeder") and i["category"] == "fda" and i["sent"] == 1 for i in hn), f"({len(hn)})")
+        check("feeder: status for the dashboard", t.status()["feeder"]["available"] and t.status()["feeder"]["stats"]["kept"] >= 3)
+    finally:
+        srv.shutdown()
+    pages = {0: [{"uuid": f"n{i}"} for i in range(100)], 100: [{"uuid": f"k{i}"} for i in range(100)], 200: [{"uuid": "never"}] * 100}
+    stub = FN.FeederClient(os.path.join(TMP, "none.json"))
+    asked = []
+    stub.call = lambda tool, a: (asked.append(a["offset"]) or {"posts": pages[a["offset"]]})
+    got = stub.latest({f"k{i}" for i in range(100)})
+    check("feeder: pages newest-first by arrival, stops at the first all-known page (late Google News items not missed)",
+          asked == [0, 100] and len(got) == 200)
+    check("feeder: no feeder.json -> off, no error", not FN.FeederNews(os.path.join(TMP, "none.json")).available())
+
+
 def test_news_relevance():
     from trackers.news import is_relevant, clean_name
     check("clean_name drops LIMITED", clean_name("RELIANCE INDUSTRIES LIMITED") == "Reliance Industries")
@@ -1002,7 +1129,7 @@ def test_board_fast_topn():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_feeder, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_speed]:
         print(fn.__name__)

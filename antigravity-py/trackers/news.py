@@ -177,7 +177,7 @@ class NewsHub:
     def ext_for(self, symbol):
         symbol = symbol.upper()
         with self._lock:
-            return [v for v in self._ext.values() if v["symbol"] == symbol]
+            return [v for v in self._ext.values() if symbol in (v.get("symbols") or [v["symbol"]])]
 
     def latest_ext(self, symbols=None, limit=100):
         with self._lock:
