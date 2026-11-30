@@ -481,6 +481,11 @@ def test_dhan_rest():
         got = {}
         d.on_data = lambda k, fl, ts: got.__setitem__(k, fl)
         d.set_subscription(keys)
+        n0 = d.cycle()                     # first reply is 429: yield to the other client on this account
+        check("dhan_rest: rate limit (429/RL001) -> NO retry, back off 60 s and halve speed (bot on same Dhan id keeps priority)",
+              n0 == 0 and d.stats["rate_limited"] == 1 and len(srv.calls) == 1 and d.yielding() and d.per_sec == 10
+              and "yielding" in d.status_text() and not d.fatal)
+        d.yield_until = 0
         t0 = time.monotonic()
         n = d.cycle()
         dt = time.monotonic() - t0
@@ -489,16 +494,14 @@ def test_dhan_rest():
         check("dhan_rest: POST /marketfeed/quote with access-token + client-id headers",
               all(c[0] == "/marketfeed/quote" for c in srv.calls)
               and all(h.get("access-token") == "tok" and h.get("client-id") == "1100" for h in srv.headers))
-        check("dhan_rest: rate-limit reply (429 RL001) retried, nothing lost",
-              d.stats["rate_limited"] == 1 and len(srv.calls) == 4 and not d.fatal)
-        check("dhan_rest: calls paced (4 calls at 20/s >= 0.15 s)", dt >= 0.15, f"({dt:.2f} s)")
+        check("dhan_rest: calls paced (3 calls at 10/s >= 0.15 s)", dt >= 0.15 and len(srv.calls) == 4, f"({dt:.2f} s)")
         check("dhan_rest: status says 0 WebSocket", "0 WebSocket" in d.status_text() and d.limit >= T.HARD_CAP)
     finally:
         srv.close()
 
     # default pace stays under Dhan's 1 quote call/sec per account
-    check("dhan_rest: default pace 0.8 calls/s (< Dhan 1/s), full refresh of 25,654 in ~33 s",
-          R().per_sec == 0.8 and abs(len(R.batches([f"NSE_FNO|{i}" for i in range(25654)])) / 0.8 - 32.5) < 0.1)
+    check("dhan_rest: default pace 0.3 calls/s (leaves 70% of Dhan's 1/s for a bot), full refresh of 25,654 in ~87 s",
+          R().per_sec == 0.3 and abs(len(R.batches([f"NSE_FNO|{i}" for i in range(25654)])) / 0.3 - 86.7) < 0.1)
 
     srv = _FakeDhanHttp(script=[401])
     try:
@@ -541,7 +544,10 @@ def test_dhan_rest():
         t = T.StockOptionsTracker(None, FakeNews(), detector=T.Detector(get=lambda k: SET[k]),
                                   providers={"dhan": dws, "dhan_rest": d, "upstox": FakeProvider()},
                                   history=False, context=False, extra=False)
-        check("dhan_rest: auto prefers dhan_rest over Dhan WebSocket (protects the bot's 5 sockets)",
+        check("auto prefers Upstox when token.json works (never competes with a Dhan bot's quote budget)",
+              t.choose_provider() is t.providers["upstox"])
+        t.providers["upstox"].available = lambda: False
+        check("dhan_rest: without Upstox, auto prefers dhan_rest over Dhan WebSocket (protects the bot's 5 sockets)",
               SET["trkProvider"] == "auto" and t.choose_provider() is d and "dhan" not in t._feeds_started)
         t.u.build(d.load_rows())
         t.u.build_futures(d.load_futures())

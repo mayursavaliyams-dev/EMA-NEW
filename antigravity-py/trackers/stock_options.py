@@ -49,11 +49,12 @@ HARD_CAP = 25000
 SETTINGS = {
     "TRACKER_ENABLED": True,
     "trkProvider": "auto",      # auto | dhan_rest | dhan | upstox
-                                # auto = dhan_rest (REST, 0 WebSocket) if dhan.json works, else Upstox.
+                                # auto = Upstox if token.json works, else dhan_rest (REST, 0 WebSocket, yields
+                                # on rate limits: Dhan's 1/s quote budget is per account, shared with a bot).
                                 # "dhan" (5 WebSockets) only on request: it would disconnect a bot on the same Dhan id.
     "trkBudget": 25000,         # strikes to track (Dhan: all live; Upstox: 5000 live + rest via REST)
     "trkDhanConnections": 5,    # Dhan allows 5 WS connections x 5000 instruments
-    "trkDhanRestPerSec": 0.8,
+    "trkDhanRestPerSec": 0.3,   # low on purpose: the 1/s quote budget is shared with any bot on the same Dhan id
     "trkProEnabled": True,      # Dhan Pro plan: news with sentiment, market movers, technical indicators
     "trkProNewsSec": 60,        # Dhan news poll (latest 50 headlines)
     "trkProMoversSec": 120,     # Dhan market movers poll (9 lists)
@@ -677,8 +678,10 @@ class StockOptionsTracker:
         d, dr, u = self.providers.get("dhan"), self.providers.get("dhan_rest"), self.providers.get("upstox")
         if want == "dhan" and d:
             p = d                         # explicit: 5 WebSockets (would bump a bot on the same Dhan id)
+        elif want == "auto" and u and u.available():
+            p = u                         # auto: Upstox first — never compete with a Dhan bot for its quote budget
         elif want in ("auto", "dhan_rest") and dr and dr.available():
-            p = dr                        # REST only, 0 WebSocket connections
+            p = dr                        # REST only, 0 WebSocket connections (yields on any rate limit)
         elif want == "auto" and not dr and d and d.available():
             p = d                         # (custom provider sets without dhan_rest)
         else:

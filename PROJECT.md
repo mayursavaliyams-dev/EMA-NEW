@@ -95,7 +95,9 @@ are context on the dashboard; they are not alpha. Do not assume the bot acts on 
 never feeds the strangle engine.
 
 - **Providers** (`trackers/providers.py`, setting `trkProvider` = auto | dhan_rest | dhan | upstox):
-  - **Dhan REST** (`dhan_rest`, the `auto` choice when `antigravity-py/dhan.json` =
+  - **Dhan REST** (`dhan_rest`; `auto` uses it only when Upstox `token.json` is missing. Live on 30-11 it
+    shared Dhan's 1 quote call/s per-ACCOUNT budget with the bot and caused 429s for both, so it now runs at
+    0.3/s and on any 429 stops and backs off 1→16 min at half speed; was: the `auto` choice when `antigravity-py/dhan.json` =
     `{"client_id": "...", "access_token": "..."}` works): all ~25,000 strikes + 218 stocks + 436
     futures via `POST /marketfeed/quote` (1,000 instruments/request, paced `trkDhanRestPerSec` =
     0.8 calls/s under Dhan's 1/s account cap), full refresh about every 33 s. Uses **0 WebSocket
@@ -168,7 +170,7 @@ never feeds the strangle engine.
   HIGH break, TREND start/end, FUT_BUILDUP, BASIS flip, OI wall shift, PCR shift, ATM straddle expansion, stock opening-range
   breakout, F&O BAN / MWPL. Each is matched to NSE filings + Google News (NEWS-MATCH / UNEXPLAINED /
   NEWS-AFTER) in background threads. All thresholds are in the tab's Settings.
-- **Test:** `py test_tracker.py` (offline, 145 checks incl. a WebSocket round-trip with a fake Dhan
+- **Test:** `py test_tracker.py` (offline, 146 checks incl. a WebSocket round-trip with a fake Dhan
   feed, history/ATH/trend/IV/context checks and a 25k-strike throughput check).
 - Uses its own WebSocket connection(s): Upstox — 1 (the EMA bot uses another); Dhan — up to 5.
 
