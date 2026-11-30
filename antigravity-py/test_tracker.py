@@ -777,12 +777,19 @@ def test_feeder():
              "M&M": "MAHINDRA & MAHINDRA LTD", "SIEMENS": "SIEMENS LTD", "ITC": "ITC LTD", "LUPIN": "LUPIN LTD",
              "BRITANNIA": "BRITANNIA INDUSTRIES LTD", "ZYDUSLIFE": "ZYDUS LIFESCIENCES LTD", "ADANIGREEN": "ADANI GREEN ENERGY LTD",
              "COFORGE": "COFORGE LIMITED", "TATASTEEL": "TATA STEEL LIMITED", "APLAPOLLO": "APL APOLLO TUBES LTD",
-             "BAJAJ-AUTO": "BAJAJ AUTO LIMITED", "GVT&D": "GE VERNOVA T&D INDIA LTD", "LICI": "LIFE INSURA CORP OF INDIA"}
+             "BAJAJ-AUTO": "BAJAJ AUTO LIMITED", "GVT&D": "GE VERNOVA T&D INDIA LTD", "LICI": "LIFE INSURA CORP OF INDIA",
+             "HDFCBANK": "HDFC BANK LTD", "NTPC": "NTPC LTD", "COALINDIA": "COAL INDIA LTD", "UPL": "UPL LIMITED",
+             "SBIN": "STATE BANK OF INDIA", "BOSCHLTD": "BOSCH LIMITED", "ETERNAL": "ETERNAL LIMITED",
+             "MOTHERSON": "SAMVARDHANA MOTHERSON INTERNATIONAL LTD", "ENRIN": "SIEMENS ENERGY INDIA LTD"}
     f = FN.NewsFilter(names)
     now = datetime.now(IST).strftime("%Y-%m-%dT%H:%M:%S+05:30")
     P = lambda t, i=0: {"uuid": f"u{i}", "title": t, "published": now, "feed_title": "X — plain", "link": "https://x"}
-    keep = [("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - The Blunt Times", ["ONGC"], "order", 1),
-            ("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Equitypandit", ["LUPIN"], "price", 1),
+    keep = [("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Equitypandit", ["LUPIN"], "price", 1),
+            ("ONGC bags Rs 5,000 crore contract from Reliance - Mint", ["ONGC"], "order", 1),
+            ("ITC shares rise after GST cut on cigarettes - Moneycontrol", ["ITC"], "price", None),
+            ("Siemens Ltd bags order from Indian Railways - ET", ["SIEMENS"], "order", 1),
+            ("HDFC Bank Allots 11.95 Lakh Shares Under ESOP/RSU | Paid-up Capital Rises - PSU Connect", ["HDFCBANK"], "corp", None),
+            ("NTPC Green announces 3.3 GWh BESS auction results - Indian Infrastructure Magazine", ["NTPC"], "order", None),
             ("Britannia Industries Q4FY26 & FY26 Results: Sales Up 7.1%, Net Profit Rises 21.6% - scanx", ["BRITANNIA"], "results", 1),
             ("Zydus Lifesciences to acquire Sintetica SA for CHF 190 million - Business Upturn", ["ZYDUSLIFE"], "deal", 0),
             ("Why Bajaj Auto workers are threatening strike at Chakan plant - NewsBytes", ["BAJAJ-AUTO"], "other", -1),
@@ -805,7 +812,24 @@ def test_feeder():
             ("Midcap Segment Shines with 0.98% Gain Led by ITC Hotels; Coforge Lags - MarketsMojo", "market-wide summary"),
             ("Adani Green Energy Ltd (541450)", "name-only filing"),
             ("[코]딥커머스 분기보고서(일반법인)(2026.09)", "non-English"),
-            ("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - Another Site", "duplicate")]
+            ("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Another Site", "duplicate"),
+            # live misses on DP545, 30-11-2026: the customer of someone else's order, other meanings, notices
+            ("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - The Blunt Times",
+             "customer of another company's order"),
+            ("BEML Wins ₹320 Crore Coal India Order, Mining Dumper Deal Includes Maintenance - Free Press Journal",
+             "customer of another company's order"),
+            ("Jindal Group Shares Jump 16% After Winning Two 3-Year ONGC Contracts - FlipItMoney", "customer of another company's order"),
+            ("GST Alert: Last Day to Submit Feedback on Proposed GST Liability & ITC Amendment Mechanism", "other meaning of the name"),
+            ("Lupin, Das Boot scribe to adapt Tim Leach Icelandic novel for ACT4 - C21media", "other meaning of the name"),
+            ("Siemens appoints Faisal Kazi - Utilities Middle East", "other meaning of the name"),
+            ("Siemens Energy surges 8%, up 5th straight day; brokerages remain upbeat", "other meaning of the name"),
+            ("Lightweight E-Bike: Centurion Speeddrive R1000 with Bosch SX - Basic Tutorials", "other meaning of the name"),
+            ("Nagpur Cops Pose as Zomato Delivery Boys to Bust ₹2.87-Cr Cyber Fraud - Nagpur Today", "other meaning of the name"),
+            ("Vladyslav Babohlo addresses Ihor Krasnopir after serious UPL injury - 112.ua", "no F&O stock in headline"),
+            ("SBI Rajbhasha Adhikari Recruitment 2026 Out, Apply Online for 21 Posts Till 20 Dec - Career Power", "notice (jobs / holidays)"),
+            ("Banks to remain closed for 17 days in December 2026: Full state-wise list of SBI, HDFC, ICICI branch closures",
+             "notice (jobs / holidays)"),
+            ("Samvardhana Motherson International Ltd (731355)", "name-only filing")]
     bad = []
     for i, (t, why) in enumerate(drop):
         before = f.stats[why]
@@ -819,7 +843,8 @@ def test_feeder():
           f.accept(P(keep[0][0], 0)) is None and dict(f.stats) == n0 and f.seen[FN._norm(keep[0][0])]["copies"] == 2)
 
     # ---- fake Feeder MCP server: 401 -> refresh, session id, SSE tool result ----
-    box = {"tok": "new", "calls": [], "posts": [P(keep[1][0], 1), P("Trent Bridge stadium news", 2), P(keep[2][0], 3)]}
+    kt = lambda sym: next(k[0] for k in keep if k[1] == [sym])
+    box = {"tok": "new", "calls": [], "posts": [P(kt("LUPIN"), 1), P("Trent Bridge stadium news", 2), P(kt("BRITANNIA"), 3)]}
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
