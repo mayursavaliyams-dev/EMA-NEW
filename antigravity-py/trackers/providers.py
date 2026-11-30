@@ -452,6 +452,10 @@ class DhanProvider:
 # ======================================================================
 # Dhan REST (no WebSocket) — safe next to a bot that already holds all 5 Dhan sockets
 # ======================================================================
+class RateLimited(RuntimeError):
+    pass
+
+
 class DhanRestProvider(DhanProvider):
     """All ~25,000 instruments via Dhan REST full market quote (`POST /marketfeed/quote`).
 
@@ -469,7 +473,7 @@ class DhanRestProvider(DhanProvider):
     QUOTE_PATH = "/marketfeed/quote"
     AUTH_FAIL = ("DH-901", "DH-902", "806", "807", "808", "809")
 
-    def __init__(self, per_sec=0.8, creds=None, api=None, limit=26000):
+    def __init__(self, per_sec=0.3, creds=None, api=None, limit=26000):
         super().__init__(connections=1, creds=creds, api=api)
         self.limit = int(limit)               # REST has no socket cap; 25,000 strikes + stocks + futures
         self.per_sec = float(per_sec)
@@ -591,10 +595,17 @@ class DhanRestProvider(DhanProvider):
             if r.status_code == 200:
                 return self.parse_quote(r.json())
             txt = r.text[:300]          # error bodies only (a 200 body holds prices like 806.5)
-            if r.status_code == 429 or "RL001" in txt or "RATE_LIMIT" in txt:
+            if r.status_code == 429 or "RL001" in txt or "RATE_LIMIT" in txt or "805" in txt:
+                # The 1 call/s quote budget is per ACCOUNT: a bot on the same Dhan id needs it more than
+                # we do. Never retry into it — back off (doubling, up to 15 min) and drop to half speed.
                 self.stats["rate_limited"] += 1
-                time.sleep(1.5 * (attempt + 1))
-                continue
+                self._yield_level = min(getattr(self, "_yield_level", 0) + 1, 5)
+                self.yield_until = time.monotonic() + 60 * 2 ** (self._yield_level - 1)
+                self.per_sec = max(0.1, self.per_sec / 2)
+                self._rl_quote = _RateLimit(self.per_sec)
+                self.state = f"yielding to another Dhan user (rate limit) · now {self.per_sec:g}/s"
+                self._status()
+                raise RateLimited("Dhan quote budget in use by another client on this account")
             if r.status_code in (401, 403) or any(c in txt for c in self.AUTH_FAIL):
                 self.fatal = f"Dhan REST auth/plan error HTTP {r.status_code}: {txt[:120]}"
                 self._fatal_mtime = self._cred_mtime()
@@ -610,19 +621,25 @@ class DhanRestProvider(DhanProvider):
             out.update(self._quote(body))
         return out
 
+    def yielding(self):
+        return time.monotonic() < getattr(self, "yield_until", 0)
+
     def cycle(self):
         """One pass over every subscribed key. Returns number of instruments received."""
         with self._lock:
             keys = list(self.keys)
         t0, got = time.monotonic(), 0
         for body in self.batches(keys):
-            if self.fatal or not self.is_active():
-                # cut short (market closed / trkAlwaysOn off / auth stop): not a full refresh,
-                # so leave cycles / instruments / last_cycle_sec showing the last complete pass
-                self.state = "idle" if not self.fatal else "stopped"
+            if self.fatal or not self.is_active() or self.yielding():
+                # cut short (market closed / trkAlwaysOn off / auth stop / yielding to the bot): not a
+                # full refresh, so leave cycles / instruments / last_cycle_sec showing the last complete pass
+                if self.fatal or not self.is_active():
+                    self.state = "idle" if not self.fatal else "stopped"
                 return got
             try:
                 q = self._quote(body)
+            except RateLimited:
+                return got
             except Exception as e:
                 self.stats["errors"] += 1
                 self.stats["last_error"] = f"{type(e).__name__}: {e}"[:200]
@@ -647,8 +664,12 @@ class DhanRestProvider(DhanProvider):
                 self.state = "idle"
                 time.sleep(3)
                 continue
+            if self.yielding():
+                time.sleep(2)
+                continue
             self.state = "polling"
-            self.cycle()
+            if self.cycle() and not self.yielding():
+                self._yield_level = max(0, getattr(self, "_yield_level", 0) - 1)    # a clean pass earns trust back
             if self.is_active() or self.fatal:
                 self._status()     # after a cut-short pass the tracker shows "paused" instead
 

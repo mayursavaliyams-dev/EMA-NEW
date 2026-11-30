@@ -95,7 +95,9 @@ are context on the dashboard; they are not alpha. Do not assume the bot acts on 
 never feeds the strangle engine.
 
 - **Providers** (`trackers/providers.py`, setting `trkProvider` = auto | dhan_rest | dhan | upstox):
-  - **Dhan REST** (`dhan_rest`, the `auto` choice when `antigravity-py/dhan.json` =
+  - **Dhan REST** (`dhan_rest`; `auto` uses it only when Upstox `token.json` is missing. Live on 30-11 it
+    shared Dhan's 1 quote call/s per-ACCOUNT budget with the bot and caused 429s for both, so it now runs at
+    0.3/s and on any 429 stops and backs off 1→16 min at half speed; was: the `auto` choice when `antigravity-py/dhan.json` =
     `{"client_id": "...", "access_token": "..."}` works): all ~25,000 strikes + 218 stocks + 436
     futures via `POST /marketfeed/quote` (1,000 instruments/request, paced `trkDhanRestPerSec` =
     0.8 calls/s under Dhan's 1/s account cap), full refresh about every 33 s. Uses **0 WebSocket
@@ -116,6 +118,14 @@ never feeds the strangle engine.
   EMA50/ATR/MACD for every F&O stock every `trkProTechMin` (5 min, `trkProTechTf` candle) with an
   UP/DOWN/SIDE trend label. Alerts get a "✓ with trend / ✗ vs trend" badge. <= 2 req/s on the
   Data-API budget; a plan error (DH-902) pauses that feature for 30 min. API: `GET /api/tracker/pro`.
+- **Feeder.co news** (`trackers/feeder_news.py`; connect once with `python tools/feeder_login.py`, which
+  saves `feeder.json` (git-ignored, refreshed automatically); setting `trkFeederEnabled`): reads the
+  user's Feeder account (~10,000 feeds) through Feeder's MCP server every `trkFeederSec` (60 s; 5 min
+  outside market hours), newest posts first until already-seen ones, then keeps only headlines that
+  NAME an F&O stock (alias table, longest match, tickers case-sensitive). It drops duplicates, non-English,
+  foreign listings (Siemens AG, GE Vernova US), market-wide wraps and name-only filings, and tags each kept
+  story with a category + rule-based sentiment. On a 400-post sample 25 were kept (~6%), all relevant.
+  Kept stories feed the alert news hub; panel "📡 Feeder news"; API `GET /api/tracker/feeder`.
 - **Universe:** all 218 F&O stocks, front expiry first (Dhan lists ~27k front-expiry legs, Upstox
   ~12.6k — the rest then comes from the next/far expiry), strikes nearest spot, water-filled.
   Re-centred every 3 min (subscription diffed); masters re-downloaded conditionally; Upstox also
@@ -160,7 +170,7 @@ never feeds the strangle engine.
   HIGH break, TREND start/end, FUT_BUILDUP, BASIS flip, OI wall shift, PCR shift, ATM straddle expansion, stock opening-range
   breakout, F&O BAN / MWPL. Each is matched to NSE filings + Google News (NEWS-MATCH / UNEXPLAINED /
   NEWS-AFTER) in background threads. All thresholds are in the tab's Settings.
-- **Test:** `py test_tracker.py` (offline, 134 checks incl. a WebSocket round-trip with a fake Dhan
+- **Test:** `py test_tracker.py` (offline, 146 checks incl. a WebSocket round-trip with a fake Dhan
   feed, history/ATH/trend/IV/context checks and a 25k-strike throughput check).
 - Uses its own WebSocket connection(s): Upstox — 1 (the EMA bot uses another); Dhan — up to 5.
 

@@ -33,6 +33,7 @@ from datetime import datetime, timezone, timedelta
 import config
 from trackers.providers import DhanProvider, DhanRestProvider, UpstoxProvider
 from trackers.dhan_pro import DhanPro
+from trackers.feeder_news import FeederNews
 from trackers.history import History, label as bu_label, LABELS
 from trackers.nse_context import NseContext
 from trackers.nse_extra import NseExtra
@@ -50,16 +51,20 @@ HARD_CAP = 25000
 SETTINGS = {
     "TRACKER_ENABLED": True,
     "trkProvider": "auto",      # auto | dhan_rest | dhan | upstox
-                                # auto = dhan_rest (REST, 0 WebSocket) if dhan.json works (never env vars alone), else Upstox.
+                                # auto = Upstox if token.json works, else dhan_rest (REST, 0 WebSocket, yields
+                                # on rate limits: Dhan's 1/s quote budget is per account, shared with a bot;
+                                # only with dhan.json, never from DHAN_* env vars alone).
                                 # "dhan" (5 WebSockets) only on request: it would disconnect a bot on the same Dhan id.
     "trkBudget": 25000,         # strikes to track (Dhan: all live; Upstox: 5000 live + rest via REST)
     "trkDhanConnections": 5,    # Dhan allows 5 WS connections x 5000 instruments
-    "trkDhanRestPerSec": 0.8,
+    "trkDhanRestPerSec": 0.3,   # low on purpose: the 1/s quote budget is shared with any bot on the same Dhan id
     "trkProEnabled": True,      # Dhan Pro plan: news with sentiment, market movers, technical indicators
     "trkProNewsSec": 60,        # Dhan news poll (latest 50 headlines)
     "trkProMoversSec": 120,     # Dhan market movers poll (9 lists)
     "trkProTechMin": 5,         # technical indicators for every F&O stock, every N minutes
-    "trkProTechTf": 15,         # candle for indicators: 1 / 5 / 15 minutes, 0 = daily   # dhan_rest: market-quote calls/sec (Dhan cap 1/sec per account; 1000 instruments each)
+    "trkProTechTf": 15,
+    "trkFeederEnabled": True,   # Feeder.co news (needs feeder.json from tools/feeder_login.py)
+    "trkFeederSec": 60,         # Feeder poll in market hours (every 5 min outside)         # candle for indicators: 1 / 5 / 15 minutes, 0 = daily   # dhan_rest: market-quote calls/sec (Dhan cap 1/sec per account; 1000 instruments each)
     "trkSpikePct": 20,          # premium move % ...
     "trkWindowMin": 5,          # ... within this many minutes
     "trkMinPremium": 2,         # ignore options cheaper than ₹ (noise)
@@ -438,7 +443,7 @@ def _fmt(v):
 
 class StockOptionsTracker:
     def __init__(self, conn, news, universe=None, detector=None, providers=None, history=None, context=None, extra=None,
-                 pro=None):
+                 pro=None, feeder=None):
         self.conn, self.news = conn, news
         self.u = universe or Universe()
         self.det = detector or Detector()
@@ -450,6 +455,8 @@ class StockOptionsTracker:
         self.ctx = context if context is not None else NseContext()
         self.extra = extra if extra is not None else NseExtra()
         self.pro = pro if pro is not None else DhanPro(self._dhan_creds)
+        self.feeder = feeder if feeder is not None else FeederNews(os.path.join(config.BASE, "feeder.json"))
+        self._feeder_names = {}           # symbol -> company name (also outside market hours)
         self._pro_sid = {}                # symbol -> Dhan security id (for technical data)
         self._pro_sid_day = None
         self.anal = {}                    # symbol -> live analytics (max pain, GEX, skew, expected move, IV rank)
@@ -553,6 +560,8 @@ class StockOptionsTracker:
         for i in range(3):               # parallel news lookups (Google News / NSE are ~1 s each)
             threading.Thread(target=self._news_loop, name=f"trk-news-{i}", daemon=True).start()
         threading.Thread(target=self._slow_loop, name="trk-slow", daemon=True).start()
+        if self.feeder:
+            threading.Thread(target=self._feeder_loop, name="trk-feeder", daemon=True).start()
         if self.pro:
             threading.Thread(target=self._pro_fast_loop, name="trk-pro", daemon=True).start()
             threading.Thread(target=self._pro_tech_loop, name="trk-pro-tech", daemon=True).start()
@@ -623,6 +632,46 @@ class StockOptionsTracker:
                                         stop=lambda: self._stop.is_set() or not self.pro_on())
             self._stop.wait(10)
 
+    # ---------------- Feeder.co news ----------------
+    def feeder_names(self):
+        if self.u.stocks:
+            self._feeder_names = {s: v.get("name") or s for s, v in self.u.stocks.items()}
+        elif not self._feeder_names:            # tracker idle (night): read a broker master once
+            for name in ("dhan_rest", "upstox", "dhan"):
+                p = self.providers.get(name)
+                if p is None or not hasattr(p, "load_rows"):
+                    continue
+                try:
+                    self._feeder_names = {r["symbol"]: r.get("name") or r["symbol"] for r in p.load_rows()}
+                    break
+                except Exception as e:
+                    self.stats["errors"]["feeder_master"] = f"{type(e).__name__}: {e}"[:200]
+        return self._feeder_names
+
+    def feeder_once(self):
+        names = self.feeder_names()
+        if not names:
+            return []
+        self.feeder.set_stocks(names)
+        kept = self.feeder.poll()
+        add = getattr(self.news, "add_external", None)
+        if add and kept:
+            add(kept)
+        return kept
+
+    def _feeder_loop(self):
+        t = 0.0
+        while not self._stop.is_set():
+            every = setting("trkFeederSec") if self.active() else 300
+            if (setting("trkFeederEnabled") and setting("TRACKER_ENABLED") and self.feeder.available()
+                    and time.time() - t >= every):
+                t = time.time()
+                try:
+                    self.feeder_once()
+                except Exception as e:
+                    self.stats["errors"]["feeder"] = f"{type(e).__name__}: {e}"[:200]
+            self._stop.wait(5)
+
     def active(self):
         return bool(setting("TRACKER_ENABLED")) and (setting("trkAlwaysOn") or market_window())
 
@@ -668,8 +717,10 @@ class StockOptionsTracker:
             p = u
         elif want == "dhan" and d:
             p = d                         # explicit: 5 WebSockets (would bump a bot on the same Dhan id)
+        elif want == "auto" and u and u.available():
+            p = u                         # auto: Upstox first — never compete with a Dhan bot for its quote budget
         elif want == "dhan_rest" and dr and dr.available():
-            p = dr                        # explicit REST (env vars allowed)
+            p = dr                        # explicit REST (env vars allowed; yields on any rate limit)
         elif want == "auto" and dr and auto_ok(dr):
             p = dr                        # REST only, 0 WebSocket; auto only with dhan.json, never env vars alone
         elif want == "auto" and not dr and d and auto_ok(d):
@@ -1697,6 +1748,7 @@ class StockOptionsTracker:
                 "dhan_rest": dict(self.providers["dhan_rest"].stats) if "dhan_rest" in self.providers else None,
                 "pro": self.pro.status() if self.pro else None,
                 "oi_base": {k: len(b) for k, b in self._oib.items()},
+                "feeder": self.feeder.status() if self.feeder else None,
                 "stocks_in_master": len(self.u.stocks), "stocks_tracked": len(per),
                 "instruments_tracked": n, "instruments_live": nl, "underlyings_live": len(self.ukeys),
                 "futures_live": len(self.fut_meta),

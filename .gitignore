@@ -4,6 +4,8 @@ config.json
 trading-token.json
 dhan.json
 telegram.json
+feeder.json
+feeder.json.tmp
 .env
 *.token
 *credentials*

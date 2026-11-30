@@ -394,6 +394,16 @@ def tracker_news(symbol: str = "", hours: float = 24):
     return {"items": [i for i in items if i["ts"] >= since][:150]}
 
 
+@app.get("/api/tracker/feeder")
+def tracker_feeder(symbol: str = "", category: str = "", sentiment: str = "", hours: float = 24, limit: int = 300):
+    """Feeder.co news after the F&O filter (display only)."""
+    f = tracker.feeder
+    if not f:
+        return {"status": None, "items": []}
+    since = datetime.now(IST).timestamp() - hours * 3600
+    return {"status": f.status(), "items": f.list(symbol or None, category or None, sentiment or None, since, min(limit, 1000))}
+
+
 @app.get("/api/tracker/pro")
 def tracker_pro(symbol: str = "", sentiment: str = "", hours: float = 24):
     """Dhan Pro: news with sentiment, market movers, technical indicators (display only)."""

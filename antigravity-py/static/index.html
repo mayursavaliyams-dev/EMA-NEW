@@ -237,6 +237,7 @@
       <button data-pg="alerts">🚨 Alerts <span class="cnt" id="cnt-alerts"></span></button>
       <button data-pg="movers">📈 Top Strikes</button>
       <button data-pg="pnews">📰 News</button>
+      <button data-pg="feeder">📡 Feeder</button>
       <button data-pg="pmovers">🔥 Market Movers</button>
       <button data-pg="ptech">📐 Technical</button>
       <button data-pg="trends">🧭 Trends <span class="cnt" id="cnt-trends"></span></button>
@@ -401,6 +402,17 @@
       <div class="ph"><span>⬇ Excel / CSV download · 📱 Telegram</span></div>
       <div style="padding:10px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="flt" id="trk-exp-btns"></span>
         <button class="tg" onclick="trkTgTest()" title="send a test message to your Telegram">📱 Telegram test</button></div>
+    </div>
+  </section>
+
+  <!-- 📡 Feeder news (the user's Feeder.co feeds, filtered to F&O stocks) -->
+  <section class="trk-pg" data-pg="feeder">
+    <div class="panel">
+      <div class="ph"><span>📡 Feeder news — filtered to F&amp;O stocks <span class="hl-badge" id="fd-stat"></span></span>
+        <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="flt" id="fd-cat"></span><span class="flt" id="fd-sent"></span>
+        <input id="fd-find" placeholder="stock…" class="trk-in" style="width:120px"></span></div>
+      <div class="ex">તમારા Feeder ના આશરે 10,000 feeds માંથી ફક્ત F&amp;O stocks ના સમાચાર. કામ વગરના filings (address change, newspaper copy વગેરે) ફિલ્ટર થઈ જાય છે. ઉપરના બટનથી પ્રકાર કે 🟢/🔴 પસંદ કરો. Stock પર ક્લિક = Option Chain.</div>
+      <div class="trk-news" id="fd-news" style="padding:6px 12px"></div>
     </div>
   </section>
 
@@ -813,7 +825,7 @@ let TRK_FLT='', TRK_SYM='', TRK_EXP='', TRK_MSORT='move', TRK_SORT='vol', TRK_DE
 let TRK_TFLT='', TRK_HWIN=5, TRK_HIST=[], TRK_HT=0, TRK_UD='', TRK_SLOW_T=0, TRK_NEWS_SYM='', TRK_NEWS_T=0;
 // UP/DOWN row filter: keep a row when its signed value matches the chosen side (rows without a value are hidden while filtering)
 const udOk=v=>!TRK_UD||(v!=null&&(TRK_UD==='UP'?v>0:v<0));
-const TRK_LBL={TRACKER_ENABLED:'Tracker on',trkProvider:'Provider (auto/dhan_rest/dhan/upstox)',trkDhanRestPerSec:'Dhan REST calls/sec (max 1)',trkProEnabled:'Dhan Pro (news/movers/technical)',trkProNewsSec:'Dhan news every (sec)',trkProMoversSec:'Dhan movers every (sec)',trkProTechMin:'Technical every (min)',trkProTechTf:'Technical candle (1/5/15, 0=daily)',trkBudget:'Strikes (max 25000)',trkDhanConnections:'Dhan connections (1-5)',
+const TRK_LBL={TRACKER_ENABLED:'Tracker on',trkProvider:'Provider (auto/dhan_rest/dhan/upstox)',trkDhanRestPerSec:'Dhan REST calls/sec (max 1)',trkProEnabled:'Dhan Pro (news/movers/technical)',trkProNewsSec:'Dhan news every (sec)',trkProMoversSec:'Dhan movers every (sec)',trkProTechMin:'Technical every (min)',trkProTechTf:'Technical candle (1/5/15, 0=daily)',trkFeederEnabled:'Feeder news',trkFeederSec:'Feeder every (sec, market hours)',trkBudget:'Strikes (max 25000)',trkDhanConnections:'Dhan connections (1-5)',
   trkSpikePct:'Spike %',trkWindowMin:'Spike window (min)',trkMinPremium:'Min premium ₹',trkMinAbsMove:'Min move ₹',trkOiPct:'OI change %',trkOiWindowMin:'OI window (min)',
   trkMinOiLots:'Min OI lots',trkVolMult:'Volume burst ×',trkVolWindowMin:'Volume window (min)',trkMinVolLots:'Min volume lots',trkVolOiRatio:'Unusual: Vol/OI ×',
   trkIvSpikePts:'IV spike (pts)',trkIvWindowMin:'IV window (min)',trkTrendBarMin:'Trend candle (min)',trkTrendMinBars:'Trend warm-up candles',trkTrendGreen:'Trend: candles in a row',
@@ -1042,6 +1054,32 @@ async function renderPro(){
   TRK_TECH={}; (TRK_PRO.technical||[]).forEach(t=>TRK_TECH[t.symbol]=t);
   renderProNews(); renderProMovers(); renderProTech();
 }
+// ---- Feeder news (filtered) ----
+let FD={items:[],status:null}, FD_T=0, FD_CAT='', FD_SENT='';
+const FD_CATS=[['','All'],['results','Results'],['order','Orders'],['deal','Deals/stake'],['broker','Brokerage'],['flows','MSCI/flows'],['legal','Legal'],['fda','FDA'],['mgmt','Mgmt'],['corp','Div/bonus'],['rating','Rating'],['policy','Policy'],['price','Price move'],['other','Other']];
+$('fd-cat').innerHTML=FD_CATS.map(([v,l])=>`<button data-v="${v}" class="${v===''?'on':''}">${l}</button>`).join('');
+$('fd-cat').querySelectorAll('button').forEach(b=>b.onclick=()=>{$('fd-cat').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));FD_CAT=b.dataset.v;renderFeeder();});
+$('fd-sent').innerHTML=[['','±'],['POSITIVE','🟢'],['NEGATIVE','🔴']].map(([v,l])=>`<button data-v="${v}" class="${v===''?'on':''}">${l}</button>`).join('');
+$('fd-sent').querySelectorAll('button').forEach(b=>b.onclick=()=>{$('fd-sent').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));FD_SENT=b.dataset.v;renderFeeder();});
+$('fd-find').oninput=()=>renderFeeder();
+function renderFeeder(){
+  const st=FD.status||{}; const ss=st.stats||{};
+  const drop=Object.entries(ss).filter(([k])=>!['fetched','kept'].includes(k)).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${esc(k)} ${nf(v)}`).join(' · ');
+  $('fd-stat').innerHTML=st.available?`${nf(ss.fetched||0)} read → <b>${nf(ss.kept||0)}</b> kept (${st.keep_pct??'--'}%) · dropped: ${drop||'--'} · last ${esc(st.last_poll||'--')}${st.error?` · <span class="down">${esc(st.error)}</span>`:''}`
+    :'not connected — run <b>python tools/feeder_login.py</b> once on this PC';
+  const f=($('fd-find').value||'').toUpperCase();
+  const it=(FD.items||[]).filter(n=>(!FD_CAT||n.category===FD_CAT)&&(!FD_SENT||n.sentiment===FD_SENT)&&(!f||(n.symbols||[]).some(x=>x.includes(f))));
+  $('fd-news').innerHTML=it.length?it.slice(0,250).map(n=>`<div style="margin-bottom:3px">${SENT_B(n.sentiment)}
+     ${(n.symbols||[n.symbol]).map(x=>`<b style="cursor:pointer" onclick="trkPickSym('${esc(x)}')">${esc(x)}</b> ${techTag(TRK_TECH[x])}`).join(' ')}
+     <span class="badge b-VOLUME">${esc(n.category)}</span>${n.copies>1?` <span class="hl-badge" title="${esc((n.feeds||[]).join(' | '))}">×${n.copies} sources</span>`:''}
+     <span class="hl-badge">${esc((n.time||'').slice(5,16).replace('T',' '))}</span>
+     <a href="${safeUrl(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a></div>`).join('')
+    :`<div class="hl-badge">${st.available?'no matching Feeder news yet':'Feeder not connected'}</div>`;
+}
+async function renderFeederData(){
+  if(Date.now()-FD_T<30000) return; FD_T=Date.now();
+  FD=await j('/api/tracker/feeder?hours=36&limit=600'); renderFeeder();
+}
 let TRK_MKT_T=0;
 async function renderMarket(){
   if(Date.now()-TRK_MKT_T<60000) return; TRK_MKT_T=Date.now();
@@ -1094,6 +1132,7 @@ async function renderDash(){
 }
 async function renderTracker(){
   await renderPro().catch(()=>{});
+  renderFeederData().catch(()=>{});
   const st=await j('/api/tracker/status');
   $('trk-upd').innerHTML=`🔄 updated ${new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})} · ${st.active?'<span class="up">● live</span>':'<span class="hl-badge">paused (market closed)</span>'}`;
   $('cnt-alerts').textContent=st.alerts_today||''; $('cnt-trends').textContent=st.trends_running||'';
@@ -1111,6 +1150,8 @@ async function renderTracker(){
     ['News', Object.keys(st.news_errors||{}).length?'<span class="down">⚠</span>':'<span class="up">OK</span>', esc(Object.entries(st.news_errors||{}).map(([k,v])=>k+': '+v).join(' | ')||'NSE + Google News')],
     ['Dhan Pro', st.pro&&st.pro.available?(Object.keys(st.pro.errors||{}).length?'<span class="down">⚠</span>':'<span class="up">ON</span>'):'<span class="hl-badge">off</span>',
        st.pro&&st.pro.available?`news ${st.pro.news} · movers ${st.pro.movers} · technical ${st.pro.technical}`+(Object.keys(st.pro.errors||{}).length?' · <span class="down">'+esc(Object.entries(st.pro.errors).map(([k,v])=>k+': '+v).join(' | '))+'</span>':''):'add dhan.json (Pro plan) to enable'],
+    ['Feeder news', st.feeder&&st.feeder.available?(st.feeder.error?'<span class="down">⚠</span>':'<span class="up">ON</span>'):'<span class="hl-badge">off</span>',
+       st.feeder&&st.feeder.available?`${nf((st.feeder.stats||{}).kept||0)} kept of ${nf((st.feeder.stats||{}).fetched||0)} · last ${esc(st.feeder.last_poll||'--')}`+(st.feeder.error?' · <span class="down">'+esc(st.feeder.error)+'</span>':''):'run tools/feeder_login.py'],
     ['Telegram', st.telegram&&st.telegram.enabled?'<span class="up">ON</span>':'<span class="hl-badge">off</span>', st.telegram&&st.telegram.enabled?`${st.telegram.sent} sent${st.telegram.error?' · <span class="down">'+esc(st.telegram.error)+'</span>':''}`:'add telegram.json to enable'],
   ].map(([l,v,sub])=>`<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub||''}</div></div>`).join('')
    + (Object.keys(st.errors||{}).length?`<div class="kpi" style="grid-column:1/-1"><div class="l">Errors</div><div class="s down">${esc(JSON.stringify(st.errors))}</div></div>`:'');

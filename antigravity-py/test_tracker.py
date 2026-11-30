@@ -482,6 +482,11 @@ def test_dhan_rest():
         got = {}
         d.on_data = lambda k, fl, ts: got.__setitem__(k, fl)
         d.set_subscription(keys)
+        n0 = d.cycle()                     # first reply is 429: yield to the other client on this account
+        check("dhan_rest: rate limit (429/RL001) -> NO retry, back off 60 s and halve speed (bot on same Dhan id keeps priority)",
+              n0 == 0 and d.stats["rate_limited"] == 1 and len(srv.calls) == 1 and d.yielding() and d.per_sec == 10
+              and "yielding" in d.status_text() and not d.fatal)
+        d.yield_until = 0
         t0 = time.monotonic()
         n = d.cycle()
         dt = time.monotonic() - t0
@@ -490,16 +495,14 @@ def test_dhan_rest():
         check("dhan_rest: POST /marketfeed/quote with access-token + client-id headers",
               all(c[0] == "/marketfeed/quote" for c in srv.calls)
               and all(h.get("access-token") == "tok" and h.get("client-id") == "1100" for h in srv.headers))
-        check("dhan_rest: rate-limit reply (429 RL001) retried, nothing lost",
-              d.stats["rate_limited"] == 1 and len(srv.calls) == 4 and not d.fatal)
-        check("dhan_rest: calls paced (4 calls at 20/s >= 0.15 s)", dt >= 0.15, f"({dt:.2f} s)")
+        check("dhan_rest: calls paced (3 calls at 10/s >= 0.15 s)", dt >= 0.15 and len(srv.calls) == 4, f"({dt:.2f} s)")
         check("dhan_rest: status says 0 WebSocket", "0 WebSocket" in d.status_text() and d.limit >= T.HARD_CAP)
     finally:
         srv.close()
 
     # default pace stays under Dhan's 1 quote call/sec per account
-    check("dhan_rest: default pace 0.8 calls/s (< Dhan 1/s), full refresh of 25,654 in ~33 s",
-          R().per_sec == 0.8 and abs(len(R.batches([f"NSE_FNO|{i}" for i in range(25654)])) / 0.8 - 32.5) < 0.1)
+    check("dhan_rest: default pace 0.3 calls/s (leaves 70% of Dhan's 1/s for a bot), full refresh of 25,654 in ~87 s",
+          R().per_sec == 0.3 and abs(len(R.batches([f"NSE_FNO|{i}" for i in range(25654)])) / 0.3 - 86.7) < 0.1)
 
     srv = _FakeDhanHttp(script=[401])
     try:
@@ -573,7 +576,10 @@ def test_dhan_rest():
         t = T.StockOptionsTracker(None, FakeNews(), detector=T.Detector(get=lambda k: SET[k]),
                                   providers={"dhan": dws, "dhan_rest": d, "upstox": FakeProvider()},
                                   history=False, context=False, extra=False)
-        check("dhan_rest: auto prefers dhan_rest over Dhan WebSocket (protects the bot's 5 sockets)",
+        check("auto prefers Upstox when token.json works (never competes with a Dhan bot's quote budget)",
+              t.choose_provider() is t.providers["upstox"])
+        t.providers["upstox"].available = lambda: False
+        check("dhan_rest: without Upstox, auto prefers dhan_rest over Dhan WebSocket (protects the bot's 5 sockets)",
               SET["trkProvider"] == "auto" and t.choose_provider() is d and "dhan" not in t._feeds_started)
         t.u.build(d.load_rows())
         t.u.build_futures(d.load_futures())
@@ -760,6 +766,133 @@ def test_oi_baseline():
     b.record("K", 11, "2026-11-28", False)            # Saturday poll that never reached a close flag
     check("oi baseline: an unfinished later day gives no stale older baseline",
           b.prev("K", "2026-11-30") is None and b.prev("K", "2026-11-28") == 10)
+
+
+def test_feeder():
+    """Feeder.co: F&O headline filter on real headlines, MCP client (SSE, session, token refresh), news hub."""
+    import http.server
+    from trackers import feeder_news as FN
+    from trackers.news import NewsHub
+    names = {"ONGC": "OIL AND NATURAL GAS CORP", "TRENT": "TRENT LTD", "SUPREMEIND": "SUPREME INDUSTRIES LTD",
+             "M&M": "MAHINDRA & MAHINDRA LTD", "SIEMENS": "SIEMENS LTD", "ITC": "ITC LTD", "LUPIN": "LUPIN LTD",
+             "BRITANNIA": "BRITANNIA INDUSTRIES LTD", "ZYDUSLIFE": "ZYDUS LIFESCIENCES LTD", "ADANIGREEN": "ADANI GREEN ENERGY LTD",
+             "COFORGE": "COFORGE LIMITED", "TATASTEEL": "TATA STEEL LIMITED", "APLAPOLLO": "APL APOLLO TUBES LTD",
+             "BAJAJ-AUTO": "BAJAJ AUTO LIMITED", "GVT&D": "GE VERNOVA T&D INDIA LTD", "LICI": "LIFE INSURA CORP OF INDIA"}
+    f = FN.NewsFilter(names)
+    now = datetime.now(IST).strftime("%Y-%m-%dT%H:%M:%S+05:30")
+    P = lambda t, i=0: {"uuid": f"u{i}", "title": t, "published": now, "feed_title": "X — plain", "link": "https://x"}
+    keep = [("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - The Blunt Times", ["ONGC"], "order", 1),
+            ("Lupin Shares Jump 4% as Generic Januvia Hits US Market - Equitypandit", ["LUPIN"], "price", 1),
+            ("Britannia Industries Q4FY26 & FY26 Results: Sales Up 7.1%, Net Profit Rises 21.6% - scanx", ["BRITANNIA"], "results", 1),
+            ("Zydus Lifesciences to acquire Sintetica SA for CHF 190 million - Business Upturn", ["ZYDUSLIFE"], "deal", 0),
+            ("Why Bajaj Auto workers are threatening strike at Chakan plant - NewsBytes", ["BAJAJ-AUTO"], "other", -1),
+            ("Retail Traders Chase APL Apollo-Tata Steel Swings With Leverage", ["TATASTEEL", "APLAPOLLO"], None, 0),
+            ("Meesho, Coforge, LIC, Adani Green Energy shares in focus as MSCI November rejig takes effect", ["COFORGE", "LICI", "ADANIGREEN"], "flows", None)]
+    ok = True
+    for i, (t, syms, cat, sent) in enumerate(keep):
+        it = f.accept(P(t, i))
+        good = it is not None and sorted(it["symbols"]) == sorted(syms) and (cat is None or it["category"] == cat) \
+            and (sent is None or it["sent"] == sent)
+        if not good:
+            print("   keep FAIL:", t, it and (it["symbols"], it["category"], it["sent"]))
+        ok = ok and good
+    check("feeder filter: real F&O headlines kept with right stock / category / sentiment", ok, f"({len(keep)})")
+    drop = [("mickey-arthur-criticizes-babar-azam-batting-2019-trent-bridge-innings Archives - TV ONE USA", "no F&O stock in headline"),
+            ("Supreme Court Urges High Courts To Ensure Timely Uploading Of Judgments/Orders", "no F&O stock in headline"),
+            ("Ospree Duty Free launches India's first M&M's Experience at Mumbai airport - ET Retail", "no F&O stock in headline"),
+            ("Siemens stock gains 1.41% to EUR 256.15 before Xetra - ad-hoc-news.de", "foreign listing"),
+            ("How Investors Are Reacting To GE Vernova (GEV) Raised Outlook And Buyback - Simply Wall St", "no F&O stock in headline"),
+            ("Midcap Segment Shines with 0.98% Gain Led by ITC Hotels; Coforge Lags - MarketsMojo", "market-wide summary"),
+            ("Adani Green Energy Ltd (541450)", "name-only filing"),
+            ("[코]딥커머스 분기보고서(일반법인)(2026.09)", "non-English"),
+            ("ABS Marine Services Secures Rs 120.14 Crore Charter Contract for PSV 'Emerald' from ONGC - Another Site", "duplicate")]
+    bad = []
+    for i, (t, why) in enumerate(drop):
+        before = f.stats[why]
+        if f.accept(P(t, 100 + i)) is not None or f.stats[why] != before + 1:
+            bad.append(t[:50])
+    check("feeder filter: cricket / Supreme Court / M&M's / Siemens AG / GE Vernova US / market wrap / name-only / Korean / dup dropped",
+          not bad, str(bad))
+    check("feeder filter: duplicate counted on the kept story", f.seen[FN._norm(keep[0][0])]["copies"] == 2)
+    n0 = dict(f.stats)
+    check("feeder filter: same post re-read by an overlapping poll is ignored (not a new copy)",
+          f.accept(P(keep[0][0], 0)) is None and dict(f.stats) == n0 and f.seen[FN._norm(keep[0][0])]["copies"] == 2)
+
+    # ---- fake Feeder MCP server: 401 -> refresh, session id, SSE tool result ----
+    box = {"tok": "new", "calls": [], "posts": [P(keep[1][0], 1), P("Trent Bridge stadium news", 2), P(keep[2][0], 3)]}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json", hdr=None):
+            raw = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            for k, v in (hdr or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/token":
+                form = dict(x.split("=", 1) for x in raw.decode().split("&"))
+                box["refreshed"] = form.get("grant_type") == "refresh_token" and form.get("refresh_token") == "r1"
+                return self._send(200, json.dumps({"access_token": "new", "refresh_token": "r2", "expires_in": 3600}))
+            if self.headers.get("Authorization") != "Bearer " + box["tok"]:
+                return self._send(401, '{"error":"invalid_token"}')
+            j_ = json.loads(raw)
+            box["calls"].append((j_["method"], self.headers.get("Mcp-Session-Id")))
+            if j_["method"] == "initialize":
+                return self._send(200, json.dumps({"jsonrpc": "2.0", "id": j_["id"], "result": {"protocolVersion": "2025-06-18"}}),
+                                  hdr={"Mcp-Session-Id": "S1"})
+            if "id" not in j_:
+                return self._send(202, "")
+            txt = json.dumps({"posts": box["posts"]})
+            res = {"jsonrpc": "2.0", "id": j_["id"], "result": {"content": [{"type": "text", "text": txt}]}}
+            return self._send(200, "event: message\ndata: " + json.dumps(res) + "\n\n", "text/event-stream")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    cred = os.path.join(TMP, "feeder.json")
+    with open(cred, "w", encoding="utf-8") as fh:
+        json.dump({"access_token": "old", "refresh_token": "r1", "client_id": "c1"}, fh)
+    try:
+        cl = FN.FeederClient(cred, url=url + "/mcp", token_url=url + "/token")
+        fn = FN.FeederNews(cred, stocks=names, client=cl)
+        kept = fn.poll()
+        saved = json.load(open(cred, encoding="utf-8"))
+        check("feeder MCP: expired token refreshed and saved (no restart, no re-login)",
+              box.get("refreshed") and saved["access_token"] == "new" and saved["refresh_token"] == "r2")
+        check("feeder MCP: initialize -> session id reused -> tools/call get_posts (SSE reply parsed)",
+              [m for m, _ in box["calls"]][:3] == ["initialize", "notifications/initialized", "tools/call"]
+              and box["calls"][-1][1] == "S1" and fn.polls == 1 and not fn.error)
+        check("feeder: poll keeps only F&O headlines", sorted(i["symbol"] for i in kept) == ["BRITANNIA", "LUPIN"], str([i["symbol"] for i in kept]))
+        hub = NewsHub()
+        fp = FakeProvider()
+        t = T.StockOptionsTracker(None, hub, detector=T.Detector(get=lambda k: SET[k]), providers={"upstox": fp},
+                                  history=False, context=False, extra=False, pro=False, feeder=fn)
+        t.u.build([dict(r, symbol="LUPIN", name="LUPIN LTD") for r in fp.load_rows()[:120]])
+        fn.filter.seen.clear()
+        box["posts"].append(P("Lupin gets USFDA approval for generic drug - ET", 4))
+        t.feeder_once()
+        hn = hub.news_for("LUPIN", "LUPIN LTD", fetch=False)
+        check("feeder: kept news reaches the alert news hub (with category + sentiment)",
+              any(i["source"].startswith("Feeder") and i["category"] == "fda" and i["sent"] == 1 for i in hn), f"({len(hn)})")
+        check("feeder: status for the dashboard", t.status()["feeder"]["available"] and t.status()["feeder"]["stats"]["kept"] >= 3)
+    finally:
+        srv.shutdown()
+    pages = {0: [{"uuid": f"n{i}"} for i in range(100)], 100: [{"uuid": f"k{i}"} for i in range(100)], 200: [{"uuid": "never"}] * 100}
+    stub = FN.FeederClient(os.path.join(TMP, "none.json"))
+    asked = []
+    stub.call = lambda tool, a: (asked.append(a["offset"]) or {"posts": pages[a["offset"]]})
+    got = stub.latest({f"k{i}" for i in range(100)})
+    check("feeder: pages newest-first by arrival, stops at the first all-known page (late Google News items not missed)",
+          asked == [0, 100] and len(got) == 200)
+    check("feeder: no feeder.json -> off, no error", not FN.FeederNews(os.path.join(TMP, "none.json")).available())
 
 
 def test_news_relevance():
@@ -1140,20 +1273,25 @@ def test_auto_never_dhan_from_env_only():
         if os.path.exists(P.DHAN_CRED_PATH):
             os.remove(P.DHAN_CRED_PATH)
 
-        def pick(mode):
+        def pick(mode, upstox=True):
             SET["trkProvider"] = mode
             d = P.DhanProvider()
             d.start_feed = lambda *a: None
+            provs = {"dhan": d}
+            if upstox:
+                provs["upstox"] = FakeProvider("upstox")
             t = T.StockOptionsTracker(None, FakeNews(), detector=T.Detector(get=lambda k: SET[k]),
-                                      providers={"upstox": FakeProvider("upstox"), "dhan": d},
-                                      history=False, context=False, extra=False)
+                                      providers=provs, history=False, context=False, extra=False)
             return t.choose_provider().name, d
         name, d = pick("auto")
         check("auto + DHAN env vars only (no dhan.json) -> upstox", name == "upstox" and d.available())
         check("explicit trkProvider=dhan still honours env vars", pick("dhan")[0] == "dhan")
         with open(P.DHAN_CRED_PATH, "w", encoding="utf-8") as f:
             json.dump({"client_id": "1100", "access_token": "filetok"}, f)
-        check("auto + dhan.json present -> dhan", pick("auto")[0] == "dhan")
+        # auto prefers a working Upstox (never compete with a Dhan bot for the account's quote budget);
+        # with no Upstox, dhan.json lets auto use Dhan
+        check("auto + dhan.json + working Upstox -> upstox", pick("auto")[0] == "upstox")
+        check("auto + dhan.json, no Upstox -> dhan", pick("auto", upstox=False)[0] == "dhan")
         check("trkProvider=upstox wins over dhan.json", pick("upstox")[0] == "upstox")
     finally:
         os.remove(P.DHAN_CRED_PATH) if os.path.exists(P.DHAN_CRED_PATH) else None
@@ -1165,7 +1303,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)
