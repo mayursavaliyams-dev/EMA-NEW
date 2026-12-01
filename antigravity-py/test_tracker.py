@@ -1263,6 +1263,38 @@ def test_premarket():
           n1 == 1 and n2 == 0 and len(al) == 1 and al[0]["symbol"] == "AAA" and "BEFORE this news" in al[0]["reason"])
 
 
+def test_moveboard():
+    """'9:15 moves': open 95 -> high 175 tracked from 1-minute candles; paisa options skipped."""
+    from trackers import moveboard as MB
+    t0 = datetime(2026, 12, 1, 9, 15, tzinfo=IST).timestamp()
+    closes = [95 + i * 6 for i in range(14)] + [175 - i * 4 for i in range(5)] + [159 + i for i in range(6)]
+    c = {"timestamp": [t0 + 60 * i for i in range(len(closes))], "open": [95] + closes[:-1],
+         "high": [x + 0.5 for x in closes], "low": [x - 0.5 for x in closes], "close": closes}
+    c["high"] = [x + 0.5 for x in closes]
+    c["high"][13] = 176.0                                  # the day's high at 09:28
+    s = MB.path_stats(c)
+    check("moves: open at 09:15, day high and its time, move from the open",
+          s["open"] == 95 and s["open_time"] == "09:15" and s["high"] == 176.0 and s["high_time"] == "09:28"
+          and s["now"] == closes[-1] and s["from_open_pct"] == round((closes[-1] - 95) / 95 * 100, 1)
+          and s["high_from_open_pct"] == round((176 - 95) / 95 * 100, 1) and len(s["path"]) >= 5, str(s))
+
+    class Pro:
+        calls = 0
+
+        def _post(self, feature, path, body):
+            Pro.calls += 1
+            if path == "/data/marketmovers":
+                return {"data": [{"securityId": "1", "tradingSymbol": "AAA-Dec2026-100-CE", "strikePrice": 100, "ltp": 160.0,
+                                  "changePercent": 70.0, "volume": 1000},
+                                 {"securityId": "2", "tradingSymbol": "BBB-Dec2026-50-PE", "strikePrice": 50, "ltp": 0.85,
+                                  "changePercent": 1600.0, "volume": 10}]}
+            return {"data": c}
+    mb = MB.MoveBoard(Pro(), top=5, min_premium=2.0)
+    mb.refresh("2026-12-29")
+    check("moves: board rows with the path; paisa options (0.85) skipped",
+          [r["stock"] for r in mb.rows] == ["AAA"] and mb.rows[0]["opt"] == "CE" and mb.rows[0]["high"] == 176.0)
+
+
 def test_archive():
     """Long-term archive: daily files, no duplicates, read back by time, survives a restart."""
     import shutil
@@ -1607,7 +1639,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_archive, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_moveboard, test_archive, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)

@@ -236,6 +236,7 @@
     <nav class="trk-nav" id="trk-nav">
       <button data-pg="home">🏠 Dashboard</button>
       <button data-pg="morning">🌅 Morning</button>
+      <button data-pg="moves">🚀 9:15 Moves</button>
       <button data-pg="chain">🔗 Option Chain</button>
       <button data-pg="alerts">🚨 Alerts <span class="cnt" id="cnt-alerts"></span></button>
       <button data-pg="movers">📈 Top Strikes</button>
@@ -294,6 +295,16 @@
     <div class="panel">
       <div class="ph"><span>📰 બધા F&amp;O news — ગઈકાલના close થી રાત અને સવાર સુધી</span></div>
       <div class="trk-news" id="pm-news" style="padding:6px 12px"></div>
+    </div>
+  </section>
+
+  <!-- 🚀 9:15 moves -->
+  <section class="trk-pg" data-pg="moves">
+    <div class="panel">
+      <div class="ph"><span>🚀 9:15 થી ચાલ — કયા stock options open થી સૌથી વધુ ચાલ્યા <span class="hl-badge" id="mv-stat"></span></span>
+        <span style="display:flex;gap:6px;align-items:center"><span class="flt" id="mv-flt"></span><input id="mv-find" placeholder="stock…" class="trk-in" style="width:110px"></span></div>
+      <div class="ex">દર 3 મિનિટે Dhan ની option યાદી (top volume, OI gainers, highest OI) + 1-minute candles માંથી: <b>9:15 નો open → દિવસનો high (કયા સમયે) → અત્યારે</b>. દા.ત. open 95 → high 175 = +84%. <b>Swings</b> = વચ્ચે કેટલી વાર 10%+ ઉપર-નીચે થયો. નાનો chart = દર 5 મિનિટનો ભાવ. ₹2 થી ઓછા premium વાળા options બતાવતા નથી. Row ક્લિક = Option Chain.</div>
+      <div class="tw"><table id="mv-tbl"></table></div>
     </div>
   </section>
 
@@ -1130,6 +1141,27 @@ async function renderFeederData(){
   if(Date.now()-FD_T<30000) return; FD_T=Date.now();
   FD=await j('/api/tracker/feeder?hours=36&limit=600'); renderFeeder();
 }
+// ---- 🚀 9:15 moves ----
+let MV={rows:[]}, MV_T=0, MV_F='';
+flt('mv-flt',[['','All'],['CE','CE'],['PE','PE'],['UP','▲ up from open'],['DOWN','▼ down from open']],'',v=>{MV_F=v;renderMovesTable();});
+$('mv-find').oninput=()=>renderMovesTable();
+const spark=(pts,up)=>{ if(!pts||pts.length<2) return ''; const w=110,h=26,mn=Math.min(...pts),mx=Math.max(...pts),r=mx-mn||1;
+  const d=pts.map((p,i)=>`${(i/(pts.length-1)*w).toFixed(1)},${(h-(p-mn)/r*h).toFixed(1)}`).join(' ');
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${d}" fill="none" stroke="${up?'var(--buy)':'var(--sell)'}" stroke-width="1.5"/></svg>`; };
+function renderMovesTable(){
+  const f=($('mv-find').value||'').toUpperCase();
+  const rows=(MV.rows||[]).filter(r=>(!f||(r.stock||'').includes(f))&&(!MV_F||(MV_F==='CE'||MV_F==='PE'?r.opt===MV_F:MV_F==='UP'?(r.from_open_pct??r.chg_pct)>0:(r.from_open_pct??r.chg_pct)<0)));
+  $('mv-stat').textContent=`${(MV.rows||[]).length} options · updated ${(MV.status||{}).last||'--'}${(MV.status||{}).error?' · ⚠ '+MV.status.error:''}`;
+  $('mv-tbl').innerHTML='<thead><tr><th>Option</th><th>9:15 open</th><th>High (time)</th><th>Low (time)</th><th>Now</th><th>From open</th><th>High vs open</th><th>From low</th><th>Swings</th><th>Path</th><th>vs prev close</th><th>OI chg</th><th>Volume</th><th>List</th></tr></thead><tbody>'+
+    (rows.length?rows.map(r=>`<tr onclick="trkPickSym('${esc(r.stock)}')" style="cursor:pointer"><td><b>${esc(r.stock)}</b> <span class="${r.opt==='CE'?'ce':'pe'}">${r.strike??''}${r.opt}</span></td>
+      <td>${r.open??'--'} <span class="hl-badge">${esc(r.open_time||'')}</span></td><td><b class="up">${r.high??'--'}</b> <span class="hl-badge">${esc(r.high_time||'')}</span></td>
+      <td><span class="down">${r.low??'--'}</span> <span class="hl-badge">${esc(r.low_time||'')}</span></td><td><b>${r.now??r.ltp??'--'}</b></td>
+      <td>${pc(r.from_open_pct)}</td><td>${pc(r.high_from_open_pct)}</td><td>${pc(r.from_low_pct)}</td><td>${r.swings??'--'}</td>
+      <td>${spark(r.path,(r.from_open_pct??0)>=0)}</td><td>${pc(r.chg_pct!=null?Math.round(r.chg_pct*10)/10:null)}</td><td>${pc(r.oi_chg_pct!=null?Math.round(r.oi_chg_pct*10)/10:null)}</td>
+      <td>${nf(r.volume)}</td><td class="hl-badge">${esc((r.lists||[]).join(', '))}</td></tr>`).join('')
+     :'<tr><td colspan="14" class="hl-badge" style="padding:14px">Market ચાલુ થાય (09:15) પછી 3 મિનિટમાં ભરાશે.</td></tr>')+'</tbody>';
+}
+async function renderMoves(){ if(Date.now()-MV_T<30000&&(MV.rows||[]).length){renderMovesTable();return;} MV_T=Date.now(); MV=await j('/api/tracker/moves'); renderMovesTable(); }
 // ---- 🌅 morning findings ----
 let PM=null, PM_T=0;
 const dirB=d=>d==='UP'?'<b class="up">▲ UP</b>':d==='DOWN'?'<b class="down">▼ DOWN</b>':'<span class="flat">–</span>';
@@ -1283,7 +1315,7 @@ async function renderTracker(){
   if($('trk-sym').options.length!==syms.length){ $('trk-sym').innerHTML=syms.map(s=>`<option>${esc(s)}</option>`).join(''); $('trk-syms').innerHTML=syms.map(s=>`<option value="${esc(s)}">`).join(''); }
   $('trk-sym').value=TRK_SYM;
   await Promise.all([P==='home'?renderDash():null, P==='chain'?renderLadder():null, P==='chain'&&(first||!$('trk-sdays').innerHTML)?renderStockHist():null,
-    P==='trends'?renderTrends():null, P==='multiday'?renderHistory():null, P==='market'?renderMarket():null, P==='sectors'?renderSectors():null, P==='results'?renderResults():null, P==='morning'?renderMorning():null]);
+    P==='trends'?renderTrends():null, P==='multiday'?renderHistory():null, P==='market'?renderMarket():null, P==='sectors'?renderSectors():null, P==='results'?renderResults():null, P==='morning'?renderMorning():null, P==='moves'?renderMoves():null]);
 }
 // ---- chart: candles + VWAP + volume + OI ----
 $('trk-ch-tf').innerHTML=['1','5','15','60'].map(v=>`<button data-v="${v}" class="${v==='1'?'on':''}">${v}m</button>`).join('');

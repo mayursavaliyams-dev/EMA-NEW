@@ -128,8 +128,8 @@ class DhanPro:
         self.tech = {}            # symbol -> {"time", "tf", indicators..., "trend", "price"}
         self.errors = {}          # feature -> last error
         self.backoff = {}         # feature -> monotonic time until which it is paused
-        self.calls = {"news": 0, "movers": 0, "technical": 0}
-        self.last = {"news": None, "movers": None, "technical": None}
+        self.calls = {"news": 0, "movers": 0, "technical": 0, "moves": 0}
+        self.last = {"news": None, "movers": None, "technical": None, "moves": None}
 
     # ---------------- plumbing ----------------
     def available(self):

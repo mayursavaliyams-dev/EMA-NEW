@@ -45,6 +45,7 @@ from trackers.oi_base import OiBaseline
 from trackers.results import Results
 from trackers import premarket
 from trackers.archive import Archive
+from trackers.moveboard import MoveBoard
 from trackers.feeder_news import NewsFilter
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -77,6 +78,7 @@ SETTINGS = {
     "trkProTechTf": 15,
     "trkFeederEnabled": True,   # Feeder.co news (needs feeder.json from tools/feeder_login.py)
     "trkResultsEnabled": True,  # quarterly results of the F&O stocks from NSE XBRL filings (every 15 min)
+    "trkMovesSec": 180,         # '9:15 moves' board refresh (Dhan Data APIs: market movers + 1-min candles)
     "trkArchiveDir": "",        # where news / alerts / reports / bhavcopy are kept for good ("" = data/archive)
     "trkWarmupMin": 5,          # after the price feed (re)starts, hold live-data alerts this long (baselines fill first)
     "trkFeederSec": 60,         # Feeder poll in market hours (every 5 min outside)         # candle for indicators: 1 / 5 / 15 minutes, 0 = daily   # dhan_rest: market-quote calls/sec (Dhan cap 1/sec per account; 1000 instruments each)
@@ -470,6 +472,7 @@ class StockOptionsTracker:
         self.ctx = context if context is not None else NseContext()
         self.extra = extra if extra is not None else NseExtra()
         self.pro = pro if pro is not None else DhanPro(self._dhan_creds)
+        self.moves = MoveBoard(self.pro) if self.pro else None    # '9:15 moves' board (Dhan Data APIs)
         self.feeder = feeder if feeder is not None else FeederNews(os.path.join(config.BASE, "feeder.json"))
         self._feeder_names = {}           # symbol -> company name (also outside market hours)
         # quarterly results (revenue / net profit / EPS) from NSE's XBRL filings; False = off (tests)
@@ -586,6 +589,7 @@ class StockOptionsTracker:
         threading.Thread(target=self._premarket_loop, name="trk-premarket", daemon=True).start()
         if self.pro:
             threading.Thread(target=self._pro_fast_loop, name="trk-pro", daemon=True).start()
+            threading.Thread(target=self._moves_loop, name="trk-moves", daemon=True).start()
             threading.Thread(target=self._pro_tech_loop, name="trk-pro-tech", daemon=True).start()
 
     # ---------------- Dhan Pro (news / movers / technical) ----------------
@@ -655,6 +659,43 @@ class StockOptionsTracker:
                 if now - t_mov >= setting("trkProMoversSec"):
                     t_mov = now
                     self.pro.poll_movers(*self.pro_expiries())
+            self._stop.wait(5)
+
+    def front_expiry(self):
+        """Front-month stock-option expiry: from the live universe, else from the broker master (cached per day)."""
+        oe = self.pro_expiries()[0] if self.u.stocks else None
+        if oe:
+            return oe
+        day = now_ist().strftime("%Y-%m-%d")
+        if getattr(self, "_fx", (None, None))[0] == day:
+            return self._fx[1]
+        exp = None
+        for name in ("dhan_rest", "dhan", "upstox"):
+            p = self.providers.get(name)
+            if p is None or not hasattr(p, "load_rows"):
+                continue
+            try:
+                ex = sorted({datetime.fromtimestamp(r["expiry_ms"] / 1000, IST).strftime("%Y-%m-%d") for r in p.load_rows()})
+                exp = next((e for e in ex if e >= day), None)
+                break
+            except Exception:
+                continue
+        self._fx = (day, exp)
+        return exp
+
+    def _moves_loop(self):
+        """'9:15 moves' board from Dhan Data APIs (market movers + 1-min candles), every trkMovesSec."""
+        t = 0.0
+        while not self._stop.is_set():
+            if self.moves and self.pro_on() and time.time() - t >= setting("trkMovesSec"):
+                t = time.time()
+                try:
+                    self.moves.min_premium = setting("trkMinPremium")
+                    exp = self.front_expiry()
+                    if exp:
+                        self.moves.refresh(exp, stop=lambda: self._stop.is_set() or not self.pro_on())
+                except Exception as e:
+                    self.stats["errors"]["moves"] = f"{type(e).__name__}: {e}"[:200]
             self._stop.wait(5)
 
     def _pro_tech_loop(self):

@@ -404,6 +404,15 @@ def tracker_feeder(symbol: str = "", category: str = "", sentiment: str = "", ho
     return {"status": f.status(), "items": f.list(symbol or None, category or None, sentiment or None, since, min(limit, 1000))}
 
 
+@app.get("/api/tracker/moves")
+def tracker_moves():
+    """'9:15 moves': stock options that moved most since the open (open, high + time, now, swings)."""
+    m = tracker.moves
+    if not m:
+        return {"status": None, "rows": []}
+    return {"status": m.status(), "rows": m.rows}
+
+
 @app.get("/api/tracker/premarket")
 def tracker_premarket(refresh: int = 0):
     """Morning findings: order news since the last close, 5-day OI big-player entries, overnight news,
