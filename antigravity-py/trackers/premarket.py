@@ -35,14 +35,23 @@ def last_close(now):
 def _news(tr, since):
     """F&O headlines since `since` from every news source the tracker has: [{symbol, ...}]."""
     out, seen = [], set()
+    try:
+        names = set(tr.feeder_names() or {})
+    except Exception:
+        names = set()
 
     def add(sym, ts, title, cat, sent, source, url):
         k = (sym, (title or "")[:70].lower())
-        if not sym or k in seen:
+        if not sym or k in seen or (names and sym not in names):
             return
         seen.add(k)
         out.append({"symbol": sym, "ts": ts, "time": datetime.fromtimestamp(ts, IST).strftime("%d-%m %H:%M"),
                     "title": title, "category": cat or "other", "sent": sent or 0, "source": source, "url": url or ""})
+    arch = tr.arch() if hasattr(tr, "arch") else None
+    if arch:                               # the archive survives restarts (memory does not)
+        for it in arch.read("news", since):
+            for s in it.get("symbols") or [it.get("symbol")]:
+                add(s, it["ts"], it.get("title"), it.get("category"), it.get("sent"), it.get("source"), it.get("url"))
     if getattr(tr, "feeder", None):
         for it in tr.feeder.list(since_ts=since, limit=5000):
             for s in it.get("symbols") or [it["symbol"]]:
@@ -50,8 +59,7 @@ def _news(tr, since):
     if getattr(tr, "pro", None):
         try:
             for it in tr.pro.news_list(None, since):
-                add(it.get("symbol"), it["ts"], it["title"], it.get("category", "other").lower() if it.get("category") else "other",
-                    it.get("sent"), "Dhan", it.get("url"))
+                add(it.get("symbol"), it["ts"], it["title"], it.get("category") or "other", it.get("sent"), "Dhan", it.get("url"))
         except Exception:
             pass
     if getattr(tr, "results", None):

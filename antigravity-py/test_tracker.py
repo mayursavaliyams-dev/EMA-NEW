@@ -29,6 +29,8 @@ T.OIB_DIR = TMP
 T.RESULTS_PATH = os.path.join(TMP, "results.json")
 T.ONCE_PATH = os.path.join(TMP, "once.json")
 P.DHAN_TRACKER_PATH = os.path.join(TMP, "dhan_tracker.json")   # never read the PC's real second account
+T.ARCHIVE_DIR = os.path.join(TMP, "archive")
+T.PREMARKET_DIR = os.path.join(TMP, "premarket")
 SET = dict(T.SETTINGS, trkAlwaysOn=True, trkWarmupMin=0)
 T.setting = lambda k: SET[k]
 IST = T.IST
@@ -1261,6 +1263,45 @@ def test_premarket():
           n1 == 1 and n2 == 0 and len(al) == 1 and al[0]["symbol"] == "AAA" and "BEFORE this news" in al[0]["reason"])
 
 
+def test_archive():
+    """Long-term archive: daily files, no duplicates, read back by time, survives a restart."""
+    import shutil
+    from trackers.archive import Archive
+    root = os.path.join(TMP, "arch_test")
+    shutil.rmtree(root, ignore_errors=True)
+    a = Archive(root)
+    t0 = datetime(2026, 11, 28, 22, 0, tzinfo=IST).timestamp()
+    items = [{"id": "n1", "ts": t0, "symbol": "AAA", "title": "late night"},
+             {"id": "n2", "ts": t0 + 4 * 3600, "symbol": "BBB", "title": "after midnight"}]
+    n = a.append("news", items) + a.append("news", items)
+    check("archive: one file per day, a repeat is not written twice",
+          n == 2 and os.path.exists(os.path.join(root, "news", "2026", "2026-11-28.jsonl"))
+          and os.path.exists(os.path.join(root, "news", "2026", "2026-11-29.jsonl")))
+    check("archive: read back across midnight by time window", [r["id"] for r in Archive(root).read("news", t0 - 1, t0 + 5 * 3600)] == ["n1", "n2"])
+    src = os.path.join(TMP, "bhav_src")
+    os.makedirs(src, exist_ok=True)
+    open(os.path.join(src, "20261127.csv.gz"), "wb").write(b"x")
+    check("archive: bhavcopy copied once, never overwritten", a.copy_files("bhavcopy", src) == 1 and a.copy_files("bhavcopy", src) == 0)
+    # tracker: alerts and news go to the archive; the morning report reads it after a restart
+    SET["trkArchiveDir"] = os.path.join(TMP, "arch_tracker")
+    shutil.rmtree(SET["trkArchiveDir"], ignore_errors=True)
+    t, p, n_ = make()
+    t.rebalance()
+    k = next(iter(t.sel))
+    t.handle_event({"kind": "OI", "dir": "UP", "key": k, "from": 1, "to": 2, "pct": 100.0, "ts": time.time()})
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    arch_alerts = t.arch().read("alerts", time.time() - 3600)
+    check("archive: every alert is kept", len(arch_alerts) == 1 and arch_alerts[0]["kind"] == "OI")
+    t._archive("news", [{"id": "f1", "ts": time.time() - 600, "symbol": "STK1", "symbols": ["STK1"],
+                         "title": "STK1 bags big order", "category": "order", "sent": 1, "source": "Feeder"}])
+    t2, _, _ = make()                       # "restart": empty memory
+    t2.feeder, t2.pro = None, None
+    t2.feeder_names = lambda: {"STK1": "STOCK 1", "STK2": "STOCK 2"}
+    rep = __import__("trackers.premarket", fromlist=["build"]).build(t2)
+    check("archive: after a restart the morning report still has the news", any(o["symbol"] == "STK1" for o in rep["orders"]))
+    SET["trkArchiveDir"] = ""
+
+
 def test_second_dhan_account():
     """Prices from the tracker's own Dhan account (5 WebSockets), never the bot's; Pro stays on the main one."""
     import importlib.util
@@ -1566,7 +1607,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_archive, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)

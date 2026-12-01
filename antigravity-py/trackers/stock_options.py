@@ -44,6 +44,8 @@ from trackers import ivcalc
 from trackers.oi_base import OiBaseline
 from trackers.results import Results
 from trackers import premarket
+from trackers.archive import Archive
+from trackers.feeder_news import NewsFilter
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ALERTS_PATH = os.path.join(config.DATA, "tracker_alerts.json")
@@ -52,6 +54,7 @@ OIB_DIR = config.DATA                 # oi_base_<provider>.json: the feed's own 
 RESULTS_PATH = os.path.join(config.DATA, "results.json")   # quarterly results (NSE XBRL)
 ONCE_PATH = os.path.join(config.DATA, "tracker_once.json")  # once-a-day alerts already sent today
 PREMARKET_DIR = os.path.join(config.DATA, "premarket")       # morning findings, one file per day
+ARCHIVE_DIR = os.path.join(config.DATA, "archive")           # default; trkArchiveDir points elsewhere (external drive)
 # alerts that compare live prices / OI / volume / IV within the day: held back while the feed warms up
 LIVE_KINDS = {"PRICE", "OI", "VOLUME", "UNUSUAL", "IV", "TREND", "TREND_END", "PCR", "OI_SHIFT", "MAXPAIN",
               "STRADDLE", "ORB", "EXP_MOVE", "FUT_BUILDUP", "BASIS", "ATH", "ATL"}
@@ -74,6 +77,7 @@ SETTINGS = {
     "trkProTechTf": 15,
     "trkFeederEnabled": True,   # Feeder.co news (needs feeder.json from tools/feeder_login.py)
     "trkResultsEnabled": True,  # quarterly results of the F&O stocks from NSE XBRL filings (every 15 min)
+    "trkArchiveDir": "",        # where news / alerts / reports / bhavcopy are kept for good ("" = data/archive)
     "trkWarmupMin": 5,          # after the price feed (re)starts, hold live-data alerts this long (baselines fill first)
     "trkFeederSec": 60,         # Feeder poll in market hours (every 5 min outside)         # candle for indicators: 1 / 5 / 15 minutes, 0 = daily   # dhan_rest: market-quote calls/sec (Dhan cap 1/sec per account; 1000 instruments each)
     "trkSpikePct": 20,          # premium move % ...
@@ -627,9 +631,16 @@ class StockOptionsTracker:
 
     def pro_news_once(self):
         items = self.pro.poll_news(set(self.u.stocks) or None)
+        names = self.feeder_names()
+        if names:                          # only F&O stocks (Dhan also tags "IPO" and non-F&O companies)
+            items = [i for i in items if i.get("symbol") in names]
+        for i in items:                    # Dhan's own categories (COMPANIES, IPO ...) -> the tracker's
+            i["dhan_category"] = i.get("category")
+            i["category"] = NewsFilter.category(i.get("title") or "")
         add = getattr(self.news, "add_external", None)
         if add and items:
             add(items)
+        self._archive("news", items)
         self.pre_news_alerts(items)
         return items
 
@@ -690,8 +701,25 @@ class StockOptionsTracker:
         add = getattr(self.news, "add_external", None)
         if add and kept:
             add(kept)
+        self._archive("news", kept)
         self.pre_news_alerts(kept)
         return kept
+
+    # ---------------- long-term archive (news, alerts, morning reports, bhavcopy) ----------------
+    def arch(self):
+        """The archive (trkArchiveDir, e.g. an external drive; default data/archive). False = off (tests)."""
+        if getattr(self, "_arch_off", False):
+            return None
+        root = setting("trkArchiveDir") or ARCHIVE_DIR
+        a = getattr(self, "_archive_obj", None)
+        if a is None or a.root != root:
+            a = self._archive_obj = Archive(root)
+        return a
+
+    def _archive(self, kind, items):
+        a = self.arch()
+        if a and items:
+            a.append(kind, items)
 
     def pre_news_alerts(self, items):
         """News landed on a stock whose OI was building for days BEFORE any news (morning list):
@@ -758,6 +786,9 @@ class StockOptionsTracker:
         if save:
             try:
                 premarket.save(rep, PREMARKET_DIR)
+                a = self.arch()
+                if a:
+                    a.save_json("premarket", rep["generated"][:10], rep)
             except Exception as e:
                 self.stats["errors"]["premarket"] = f"{type(e).__name__}: {e}"[:200]
         return rep
@@ -810,6 +841,9 @@ class StockOptionsTracker:
                 if self.hist is not False and (now - self._t_hist > 1800 or not self.hist.dates):
                     self._t_hist = now
                     self.hist.load()
+                    a = self.arch()
+                    if a and getattr(self.hist, "cache", None):
+                        a.copy_files("bhavcopy", self.hist.cache)     # keep every day's bhavcopy for good
             except Exception as e:
                 self.stats["errors"]["history"] = f"{type(e).__name__}: {e}"[:200]
             try:
@@ -1513,6 +1547,7 @@ class StockOptionsTracker:
         with self._lock:
             self.alerts.append(a)
             self._save_alerts()
+        self._archive("alerts", [dict(a, id=f"alert:{a['id']}:{a['ts']:.0f}")])
         self._notify(a)
 
     # ---------------- trends ----------------
@@ -1634,6 +1669,7 @@ class StockOptionsTracker:
              "status": "CHECKING", "news": []}
         with self._lock:
             self.alerts.append(a)
+        self._archive("alerts", [dict(a, id=f"alert:{a['id']}:{a['ts']:.0f}", legs=a["legs"][:5])])
         self._newsq.put(a)                 # news lookup off the hot path (network: ~1 s per stock)
         if self._sync_news:
             self._news_pass()
