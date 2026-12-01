@@ -65,7 +65,7 @@ SETTINGS = {
     "TRACKER_ENABLED": True,
     "trkProvider": "auto",      # auto | botfeed | dhan_rest | dhan | upstox
     "trkBotFeedUrl": "http://127.0.0.1:3000",   # the bot's localhost feed (read-only snapshot of its own ticks)
-    "trkBotFeedWatch": False,   # ask the bot to put our strikes into its FREE WebSocket slots
+    "trkBotFeedWatch": True,    # ask the bot to put our strikes into its FREE WebSocket slots
                                 # auto = Upstox if token.json works, else dhan_rest (REST, 0 WebSocket, yields
                                 # on rate limits: Dhan's 1/s quote budget is per account, shared with a bot;
                                 # only with dhan.json, never from DHAN_* env vars alone).
@@ -933,6 +933,8 @@ class StockOptionsTracker:
             p = (bf if want == "botfeed" else None) or u or dr or d
         if hasattr(p, "is_active"):
             p.is_active = self.active
+        if hasattr(p, "rank"):
+            p.rank = self._watch_rank
         if p is not self.p:
             if self.p is not None:
                 self.p.set_subscription(set())
@@ -944,6 +946,15 @@ class StockOptionsTracker:
             self._feeds_started.add(p.name)
             p.start_feed(self.on_data, self._on_status)
         return p
+
+    def _watch_rank(self, key):
+        """Order for the bot's free slots: futures first, then front-expiry strikes nearest the money."""
+        if key in self.fut_meta:
+            return -1.0
+        m = self.sel.get(key)
+        if not m or not m.get("atm"):
+            return 9.0
+        return abs(m["strike"] - m["atm"]) / m["atm"] + (0 if m.get("front") else 1.0)
 
     def _on_status(self, text):
         self.stats["feed"] = text

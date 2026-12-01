@@ -708,6 +708,8 @@ class BotFeedProvider(DhanProvider):
     candles still come from DhanProvider (file download / Data API).
     """
     name = "botfeed"
+    WATCH_CAP = 10000                         # the bot accepts at most 10,000 extra ids (list REPLACES the last one)
+    IST_SHIFT = 19800                         # Dhan LTT counts seconds as if IST were UTC
     FIELDS = {"ltp": "ltp", "ltt": "ltt", "volume": "volume", "oi": "oi", "oiHigh": "oi_hi", "oiLow": "oi_lo",
               "avgPrice": "vwap", "open": "open", "high": "high", "low": "low", "prevClose": "prev_close",
               "bid": "bid", "ask": "ask", "bidQty": "bid_qty", "askQty": "ask_qty", "tbq": "tbq", "tsq": "tsq"}
@@ -728,6 +730,7 @@ class BotFeedProvider(DhanProvider):
         self.is_active = lambda: True
         self._started = False
         self._t_watch = 0.0
+        self.rank = lambda k: 0                # tracker installs: futures / near-ATM strikes first
 
     def available(self):
         now = time.time()
@@ -735,9 +738,9 @@ class BotFeedProvider(DhanProvider):
             self._ok_t = now
             try:
                 r = self._bh.get(self.base + "/api/feed/status")
-                self._ok = r.status_code == 200
-                if self._ok:
-                    self.status_doc = r.json() or {}
+                self.status_doc = r.json() if r.status_code == 200 else {}
+                shards = (self.status_doc or {}).get("shards") or []
+                self._ok = r.status_code == 200 and any(sh.get("connected") for sh in shards)   # bot feed started
             except Exception:
                 self._ok = False
         return self._ok
@@ -754,10 +757,13 @@ class BotFeedProvider(DhanProvider):
         self.keys = keys
         if self.watch and time.time() - self._t_watch > 170:
             self._t_watch = time.time()
-            ids = [int(k.split("|", 1)[1]) for k in keys if k.startswith("NSE_FNO|") and k.split("|", 1)[1].isdigit()]
+            fno = [k for k in keys if k.startswith("NSE_FNO|") and k.split("|", 1)[1].isdigit()]
+            fno.sort(key=lambda k: (self.rank(k), k))        # nearest-the-money first: they get the free slots
+            ids = [int(k.split("|", 1)[1]) for k in fno[:self.WATCH_CAP]]
             try:
                 r = self._bh.post(self.base + "/api/feed/watch", json={"segment": "NSE_FNO", "ids": ids}, timeout=10)
-                self.stats["watch"] = r.json() if r.status_code == 200 else f"HTTP {r.status_code}"
+                self.stats["watch"] = (r.json() if r.status_code == 200 else
+                                       "extras switched off on the bot (409)" if r.status_code == 409 else f"HTTP {r.status_code}")
             except Exception as e:
                 self.stats["watch"] = f"{type(e).__name__}"
         return d
@@ -774,12 +780,29 @@ class BotFeedProvider(DhanProvider):
                 out[f"{seg}|{sid}"] = f
         return out
 
+    @classmethod
+    def fix_ltt(cls, v, now=None):
+        """Dhan LTT -> real epoch seconds (drops the +5:30 shift when the value is ahead of the clock)."""
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            return None
+        if v > 10 ** 11:                      # milliseconds
+            v //= 1000
+        now = now or time.time()
+        return v - cls.IST_SHIFT if v > now + 3600 else v
+
     def poll_once(self):
         r = self._bh.get(self.base + "/api/feed/snapshot", params={"segment": "ALL", "since": self._since})
         r.raise_for_status()
         doc = r.json() or {}
         q = self.parse(doc)
         self._since = doc.get("now") or self._since
+        for f in q.values():
+            if "ltt" in f:
+                f["ltt"] = self.fix_ltt(f["ltt"])
+                if f["ltt"] is None:
+                    del f["ltt"]
         now = time.time()
         for k, f in q.items():
             self.last.setdefault(k, {}).update(f)

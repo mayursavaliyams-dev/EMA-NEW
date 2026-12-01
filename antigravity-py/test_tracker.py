@@ -1381,15 +1381,16 @@ def test_botfeed():
 
     class FakeHttp:
         def __init__(self):
-            self.up, self.calls, self.watched = True, [], None
+            self.up, self.live, self.calls, self.watched = True, True, [], None
         def get(self, url, params=None, **k):
             self.calls.append((url, params))
             if not self.up:
                 raise ConnectionError("bot not running")
             if url.endswith("/api/feed/status"):
-                return R(200, {"shards": [{"subscribed": 4500}] * 5, "spare": 2500})
+                return R(200, {"shards": [{"id": i, "connected": self.live, "subscribed": 4200, "cap": 4500} for i in range(5)] if self.live else [],
+                              "spare": 2500})
             since = (params or {}).get("since", 0)
-            items = [{"securityId": 501, "segment": "NSE_FNO", "ltp": 95.5, "ltt": 1764560100, "volume": 1200,
+            items = [{"securityId": 501, "segment": "NSE_FNO", "ltp": 95.5, "ltt": int(time.time()) + 19800 - 30, "volume": 1200,
                       "oi": 3000, "oiHigh": 3100, "oiLow": 2900, "avgPrice": 94.1, "prevClose": 80, "bid": 95.4,
                       "ask": 95.6, "bidQty": 50, "askQty": 75, "tbq": 900, "tsq": 700},
                      {"securityId": 77, "segment": "NSE_EQ", "ltp": 1520.25},
@@ -1413,17 +1414,25 @@ def test_botfeed():
     n2 = b.poll_once()
     check("botfeed: incremental snapshots (since=<bot now>) push ticks to the tracker",
           n1 == 2 and n2 == 0 and "NSE_FNO|501" in got and h.calls[-1][1]["since"] == 1764560100500)
+    check("botfeed: Dhan LTT (+5:30 shifted) turned into real time, so the stale-price IV guard works",
+          abs(b.last["NSE_FNO|501"]["ltt"] - (time.time() - 30)) < 5 and P.BotFeedProvider.fix_ltt(1764560100, now=1764560200) == 1764560100)
     check("botfeed: underlying spot from the bot's last tick, never a quote call",
           b.spots(["NSE_EQ|77", "NSE_EQ|99"]) == {"NSE_EQ|77": 1520.25} and b.poll(["NSE_FNO|501"]) == {})
+    b.rank = lambda k: {"NSE_FNO|502": 0}.get(k, 1)
     b.set_subscription({"NSE_FNO|501", "NSE_FNO|502", "NSE_EQ|77"})
     check("botfeed watch: only F&O ids sent, into the bot's free slots",
-          h.watched["segment"] == "NSE_FNO" and sorted(h.watched["ids"]) == [501, 502])
+          h.watched["segment"] == "NSE_FNO" and h.watched["ids"] == [502, 501])
     calls = len([c for c in h.calls if c[0].endswith("status")])
     b.set_subscription({"NSE_FNO|503"})
     check("botfeed watch: throttled (not every rebalance)", sorted(h.watched["ids"]) == [501, 502])
     check("botfeed: status cached (no status call per tick)", b.available() and len([c for c in h.calls if c[0].endswith("status")]) == calls)
     b.keys = {"NSE_FNO|501", "NSE_FNO|999"}
     check("botfeed: coverage shown in status", "1/2" in b.status_text() and "0 own sockets" in b.status_text())
+    b._t_watch = 0
+    b.set_subscription({f"NSE_FNO|{i}" for i in range(1, 12001)})
+    check("botfeed watch: at most 10,000 extras (the bot's cap)", len(h.watched["ids"]) == 10000)
+    h.live, b._ok_t = False, 0
+    check("botfeed: bot up but its feed not started (before the session) -> not used", not b.available())
 
     old = SET["trkProvider"]
     try:
