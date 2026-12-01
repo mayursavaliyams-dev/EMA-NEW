@@ -27,7 +27,8 @@ T.ALERTS_PATH = os.path.join(TMP, "alerts.json")          # never touch real dat
 T.TRENDS_PATH = os.path.join(TMP, "trends.json")
 T.OIB_DIR = TMP
 T.RESULTS_PATH = os.path.join(TMP, "results.json")
-SET = dict(T.SETTINGS, trkAlwaysOn=True)
+T.ONCE_PATH = os.path.join(TMP, "once.json")
+SET = dict(T.SETTINGS, trkAlwaysOn=True, trkWarmupMin=0)
 T.setting = lambda k: SET[k]
 IST = T.IST
 PASS = []
@@ -1184,6 +1185,41 @@ def test_iv_greeks_and_spike():
     t.compute_greeks(now + 60)
     t._drain_events()
     check("IV spike alert", any(a["kind"] == "IV" and a["symbol"] == "STK4" for a in t.alerts))
+    # 30-11 audit: IV "moves" on options whose last trade is older than the window are only the spot moving
+    k2 = next(k for k, m in t.sel.items() if m["symbol"] == "STK5" and m["strike"] == m["atm"] and m["opt"] == "CE")
+    t.on_data(k2, {"ltp": 30.0, "ltt": now - 3600}, now)
+    t.compute_greeks(now)
+    t.on_data(k2, {"ltp": 60.0, "ltt": now - 3600}, now + 60)
+    t.compute_greeks(now + 60)
+    t._drain_events()
+    check("IV: no alert when the option has not traded inside the window (stale last price)",
+          not any(a["kind"] == "IV" and a["symbol"] == "STK5" for a in t.alerts))
+
+
+def test_alert_audit_fixes():
+    """30-11 audit of 2,000 live alerts: start-up burst, '?' symbol, repeated once-a-day alerts."""
+    t, p, n = make()
+    t.rebalance()
+    k = next(k for k, m in t.sel.items() if m["symbol"] == "STK3")
+    now = time.time()
+    ev = {"kind": "PRICE", "dir": "UP", "key": k, "from": 3.95, "to": 5.2, "pct": 31.6, "ts": now}
+    t._warm_until = now + 300
+    check("warm-up: live-data alerts held right after the feed starts", t.handle_event(dict(ev)) is None
+          and t.stats.get("warmup_held") == 1 and not t.alerts)
+    t._warm_until = 0
+    meta = dict(t.sel[k])
+    del t.sel[k]                                           # re-centred away before the event was handled
+    a = t.handle_event(dict(ev, symbol=meta["symbol"], meta=meta))
+    check("alert keeps its stock + strike after a re-centre (no '?' symbol)",
+          a and a["symbol"] == "STK3" and a["legs"][0]["strike"] == meta["strike"] and a["legs"][0]["opt"] == meta["opt"])
+    check("event with no stock at all is dropped, not shown as '?'",
+          t.handle_event(dict(ev, key="NSE_FNO|UNKNOWN", kind="OI")) is None and t.stats.get("no_symbol_dropped") == 1)
+    if os.path.exists(T.ONCE_PATH):
+        os.remove(T.ONCE_PATH)
+    first = t._once_today("FII:2026-11-27")
+    t2, _, _ = make()
+    check("once-a-day alerts are remembered across a restart (FII fired twice on 30-11)",
+          first and not t2._once_today("FII:2026-11-27") and t2._once_today("BAN:STK5"))
 
 
 def test_depth_and_context():
@@ -1232,6 +1268,13 @@ def test_stock_signals():
     check("OI wall shift (resistance 1350 -> 1400) after it holds", "OI_SHIFT" in k and "1,350 → 1,400" in k["OI_SHIFT"]["reason"])
     check("PCR shift alert", "PCR" in k and k["PCR"]["dir"] == "UP")
     check("ATM straddle expansion alert", "STRADDLE" in k and "+30%" in k["STRADDLE"]["reason"])
+    st = t.sig["STK8"]
+    st["str_pair"] = ("other-ce", "other-pe")              # the ATM strike moved since the baseline
+    n_str = sum(1 for a in t.alerts if a["kind"] == "STRADDLE")
+    t.det.cool = {}
+    load(1400.0, 1250.0, 3, 90.0); t.stock_signals(now + 90); t._drain_events()
+    check("straddle: a new ATM strike resets the baseline (no cross-strike '+%' alert)",
+          sum(1 for a in t.alerts if a["kind"] == "STRADDLE") == n_str and st["str0"] == 90.0)
     uk = t.u.stocks["STK8"]["underlying_key"]
     o = T.session_open_ts(time.time())
     for i, px in enumerate([1300, 1305, 1296, 1302]):
@@ -1423,7 +1466,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_alert_audit_fixes, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)

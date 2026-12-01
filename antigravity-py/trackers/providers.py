@@ -854,4 +854,6 @@ class UpstoxProvider:
                 f = {"ltp": feed.ltpc.ltp}
                 if feed.ltpc.cp:
                     f["prev_close"] = feed.ltpc.cp
+                if feed.ltpc.ltt:                 # last trade time (ms): lets the IV alert skip stale prices
+                    f["ltt"] = int(feed.ltpc.ltt) // 1000
                 self.on_data(key, f, now)

@@ -57,6 +57,12 @@ class UpstoxConnector:
                      "oi": v.get("oi"), "oi_hi": v.get("oi_day_high"), "oi_lo": v.get("oi_day_low"),
                      "open": o.get("open"), "high": o.get("high"), "low": o.get("low"),
                      "tbq": v.get("total_buy_quantity"), "tsq": v.get("total_sell_quantity")}
+                try:                                   # last trade time (epoch ms as text): stale-price checks
+                    lt = int(float(v.get("last_trade_time") or 0))
+                    if lt:
+                        f["ltt"] = lt // 1000 if lt > 1e11 else lt
+                except (TypeError, ValueError):
+                    pass
                 dp = v.get("depth") or {}
                 buy, sell = dp.get("buy") or [], dp.get("sell") or []
                 if buy and buy[0].get("price"):

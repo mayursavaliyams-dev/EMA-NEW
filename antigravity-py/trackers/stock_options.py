@@ -48,6 +48,10 @@ ALERTS_PATH = os.path.join(config.DATA, "tracker_alerts.json")
 TRENDS_PATH = os.path.join(config.DATA, "tracker_trends.json")
 OIB_DIR = config.DATA                 # oi_base_<provider>.json: the feed's own previous-day OI
 RESULTS_PATH = os.path.join(config.DATA, "results.json")   # quarterly results (NSE XBRL)
+ONCE_PATH = os.path.join(config.DATA, "tracker_once.json")  # once-a-day alerts already sent today
+# alerts that compare live prices / OI / volume / IV within the day: held back while the feed warms up
+LIVE_KINDS = {"PRICE", "OI", "VOLUME", "UNUSUAL", "IV", "TREND", "TREND_END", "PCR", "OI_SHIFT", "MAXPAIN",
+              "STRADDLE", "ORB", "EXP_MOVE", "FUT_BUILDUP", "BASIS", "ATH", "ATL"}
 HARD_CAP = 25000
 
 SETTINGS = {
@@ -67,6 +71,7 @@ SETTINGS = {
     "trkProTechTf": 15,
     "trkFeederEnabled": True,   # Feeder.co news (needs feeder.json from tools/feeder_login.py)
     "trkResultsEnabled": True,  # quarterly results of the F&O stocks from NSE XBRL filings (every 15 min)
+    "trkWarmupMin": 5,          # after the price feed (re)starts, hold live-data alerts this long (baselines fill first)
     "trkFeederSec": 60,         # Feeder poll in market hours (every 5 min outside)         # candle for indicators: 1 / 5 / 15 minutes, 0 = daily   # dhan_rest: market-quote calls/sec (Dhan cap 1/sec per account; 1000 instruments each)
     "trkSpikePct": 20,          # premium move % ...
     "trkWindowMin": 5,          # ... within this many minutes
@@ -480,7 +485,9 @@ class StockOptionsTracker:
         self.alerts = deque(maxlen=2000)
         self.trends = deque(maxlen=5000)
         self._alert_seq = 0
-        self._once = {}                   # once-per-day alert keys -> date
+        self._once = {}                   # once-per-day alert keys -> date (kept in ONCE_PATH)
+        self._once_loaded = False
+        self._warm_until = 0.0            # live-data alerts held back until the feed has a baseline
         self._events = queue.Queue()
         self._newsq = queue.Queue()
         self._sync_news = True            # tests / direct use resolve news inline; start() moves it to a thread
@@ -783,9 +790,14 @@ class StockOptionsTracker:
         self.news.poll_nse()
         if not self.active():
             self.stats["feed"] = "paused (outside market hours)" if setting("TRACKER_ENABLED") else "disabled"
+            self._warm_for = None
             self._drain_events()
             return
         self.choose_provider()
+        if getattr(self, "_warm_for", None) != self.p.name:     # feed (re)started: market open, restart, new provider
+            self._warm_for = self.p.name
+            self._warm_until = now + float(setting("trkWarmupMin")) * 60
+            self.stats["warmup_until"] = datetime.fromtimestamp(self._warm_until, IST).strftime("%H:%M:%S")
         if hasattr(self.p, "available") and not self.p.available():
             # no usable price feed (e.g. trkProvider=upstox without token.json, kept that way so the tracker
             # never competes with the bot for the Dhan quote budget): news, Feeder, results and Dhan Pro
@@ -922,7 +934,9 @@ class StockOptionsTracker:
         cur.update(f)
         cur["ts"] = ts
         self.stats["ticks"] += 1
-        put = self._events.put
+        # carry the stock with the event: a re-centre can drop this strike before the event is handled
+        # (30-11: PRICE alerts came out as symbol "?")
+        put = lambda e: self._events.put(dict(e, symbol=e.get("symbol") or m["symbol"], meta=m))
         if new_px:
             ev = self.det.on_price(key, ltp, ts)
             if ev:
@@ -989,10 +1003,21 @@ class StockOptionsTracker:
         return hc.get("prev_oi") if hc else None
 
     def _once_today(self, k):
+        """Once-a-day alerts (FII, BAN, MWPL, delivery, deals ...). Kept on disk, so a restart in the
+        day does not send them again (30-11: the FII alert fired at 14:20 and again at 14:24)."""
         d = now_ist().strftime("%Y-%m-%d")
+        if not self._once_loaded:
+            self._once_loaded = True
+            try:
+                with open(ONCE_PATH, encoding="utf-8") as f:
+                    self._once.update({kk: v for kk, v in json.load(f).items() if v == d})
+            except (OSError, ValueError):
+                pass
         if self._once.get(k) == d:
             return False
+        self._once = {kk: v for kk, v in self._once.items() if v == d}
         self._once[k] = d
+        self._dump(ONCE_PATH, self._once)
         return True
 
     def _ath_check(self, key, m, cur, ts):
@@ -1324,8 +1349,11 @@ class StockOptionsTracker:
             # --- ATM straddle expansion ---
             if "CE" in r["atm"] and "PE" in r["atm"]:
                 sp = r["atm"]["CE"][0] + r["atm"]["PE"][0]
-                if st["str0"] is None:
-                    st["str0"] = sp
+                pair = (r["atm"]["CE"][1], r["atm"]["PE"][1])
+                if st["str0"] is None or st.get("str_pair") != pair:
+                    # first reading, or the ATM strike moved: a different strike's straddle is not comparable
+                    # (30-11: MANKIND "+106%" compared two different strikes)
+                    st["str0"], st["str_pair"] = sp, pair
                 elif (sp - st["str0"]) / st["str0"] * 100 >= setting("trkStraddlePct") and self.det._cool(sym, "STRADDLE", "UP", now):
                     self._events.put({"kind": "STRADDLE", "dir": "UP", "key": r["atm"]["CE"][1], "symbol": sym,
                                       "from": round(st["str0"], 2), "to": round(sp, 2),
@@ -1358,6 +1386,11 @@ class StockOptionsTracker:
             self.greeks[k] = {"iv": float(iv), "delta": float(g["delta"][i]), "gamma": float(g["gamma"][i]),
                               "theta": float(g["theta"][i]), "vega": float(g["vega"][i])}
             if ltp < minp or abs(K - sp) / sp > 0.15:      # deep OTM IV is noise
+                continue
+            ltt = self.latest[k].get("ltt")
+            if ltt and now - ltt > span:
+                # last trade older than the window: the option did not re-price, only the spot moved, so its
+                # "IV" drifts with the spot (30-11: 1,048 IV alerts, most on stale prices)
                 continue
             w = self.ivwin[k]
             w.push(now, float(iv), span, thin=20)
@@ -1473,10 +1506,18 @@ class StockOptionsTracker:
         return k
 
     def handle_event(self, ev):
-        m = self.sel.get(ev["key"]) or {}
+        if ev["kind"] in LIVE_KINDS and ev["ts"] < self._warm_until:
+            # the feed just (re)started: windows are comparing against first readings / stale last trades
+            # (30-11: 862 alerts in the first minutes after the start)
+            self.stats["warmup_held"] = self.stats.get("warmup_held", 0) + 1
+            return None
+        m = self.sel.get(ev["key"]) or ev.get("meta") or {}
         fm = self.fut_meta.get(ev["key"])
         sym = (ev.get("symbol") or m.get("symbol") or (fm or {}).get("symbol")
-               or self.ukeys.get(ev["key"], "?"))
+               or self.ukeys.get(ev["key"]))
+        if not sym:
+            self.stats["no_symbol_dropped"] = self.stats.get("no_symbol_dropped", 0) + 1
+            return None
         lv = self.latest.get(ev["key"], {})
         gk = self.greeks.get(ev["key"], {})
         reason = self._reason(ev, m)
