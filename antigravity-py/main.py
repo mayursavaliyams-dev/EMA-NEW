@@ -460,7 +460,7 @@ def tracker_settings_set(body: dict):
             clean[k] = bool(v) if isinstance(d, bool) else type(d)(v)
         except (TypeError, ValueError):
             return JSONResponse({"error": f"bad value for {k}"}, status_code=400)
-        if not isinstance(d, bool) and clean[k] < 0:
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and clean[k] < 0:   # text settings have no sign
             return JSONResponse({"error": f"{k} must be >= 0"}, status_code=400)
     if "trkBudget" in clean:
         clean["trkBudget"] = min(clean["trkBudget"], 25000)
