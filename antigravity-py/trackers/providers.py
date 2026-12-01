@@ -695,6 +695,141 @@ class DhanRestProvider(DhanProvider):
 
 
 # ======================================================================
+# Bot feed: read the live bot's own Dhan feed on localhost (0 sockets, 0 quote calls)
+# ======================================================================
+class BotFeedProvider(DhanProvider):
+    """Ticks from the bot (C:\\Expiry-Friday-5x) that already holds all 5 Dhan WebSockets of the account.
+
+    The bot serves its in-memory last ticks read-only on localhost:
+        GET  {base}/api/feed/status                       shards, subscribed counts, spare capacity
+        GET  {base}/api/feed/snapshot?segment=ALL&since=  items changed since `since` (epoch ms)
+        POST {base}/api/feed/watch {segment, ids}         optional: extra ids into FREE slots only
+    So the tracker opens no Dhan connection and makes no market-quote call. Instrument master and
+    candles still come from DhanProvider (file download / Data API).
+    """
+    name = "botfeed"
+    FIELDS = {"ltp": "ltp", "ltt": "ltt", "volume": "volume", "oi": "oi", "oiHigh": "oi_hi", "oiLow": "oi_lo",
+              "avgPrice": "vwap", "open": "open", "high": "high", "low": "low", "prevClose": "prev_close",
+              "bid": "bid", "ask": "ask", "bidQty": "bid_qty", "askQty": "ask_qty", "tbq": "tbq", "tsq": "tsq"}
+
+    def __init__(self, base="http://127.0.0.1:3000", poll_sec=2.0, watch=False, http=None):
+        super().__init__(connections=1)
+        self.base = base.rstrip("/")
+        self.poll_sec = poll_sec
+        self.watch = watch                    # ask the bot to add our strikes into its FREE slots
+        self.limit = 25000                    # selection size; coverage = what the bot streams
+        self._bh = http or httpx.Client(timeout=5)
+        self.keys = set()
+        self.last = {}                        # key -> fields (for spots / status)
+        self._since = 0
+        self._ok_t, self._ok = 0.0, False
+        self.status_doc = {}
+        self.stats = {"polls": 0, "items": 0, "errors": 0, "last_error": None, "watch": None}
+        self.is_active = lambda: True
+        self._started = False
+        self._t_watch = 0.0
+
+    def available(self):
+        now = time.time()
+        if now - self._ok_t > 30:
+            self._ok_t = now
+            try:
+                r = self._bh.get(self.base + "/api/feed/status")
+                self._ok = r.status_code == 200
+                if self._ok:
+                    self.status_doc = r.json() or {}
+            except Exception:
+                self._ok = False
+        return self._ok
+
+    def auto_ok(self):
+        return self.available()
+
+    def second(self):
+        return False
+
+    def set_subscription(self, keys):
+        keys = set(keys)
+        d = {"added": len(keys - self.keys), "removed": len(self.keys - keys)}
+        self.keys = keys
+        if self.watch and time.time() - self._t_watch > 170:
+            self._t_watch = time.time()
+            ids = [int(k.split("|", 1)[1]) for k in keys if k.startswith("NSE_FNO|") and k.split("|", 1)[1].isdigit()]
+            try:
+                r = self._bh.post(self.base + "/api/feed/watch", json={"segment": "NSE_FNO", "ids": ids}, timeout=10)
+                self.stats["watch"] = r.json() if r.status_code == 200 else f"HTTP {r.status_code}"
+            except Exception as e:
+                self.stats["watch"] = f"{type(e).__name__}"
+        return d
+
+    @classmethod
+    def parse(cls, doc):
+        out = {}
+        for it in (doc or {}).get("items") or []:
+            sid, seg = it.get("securityId"), it.get("segment")
+            if sid is None or not seg:
+                continue
+            f = {dst: it[src] for src, dst in cls.FIELDS.items() if it.get(src) is not None}
+            if f:
+                out[f"{seg}|{sid}"] = f
+        return out
+
+    def poll_once(self):
+        r = self._bh.get(self.base + "/api/feed/snapshot", params={"segment": "ALL", "since": self._since})
+        r.raise_for_status()
+        doc = r.json() or {}
+        q = self.parse(doc)
+        self._since = doc.get("now") or self._since
+        now = time.time()
+        for k, f in q.items():
+            self.last.setdefault(k, {}).update(f)
+            if self.on_data:
+                self.on_data(k, f, now)
+        self.stats["polls"] += 1
+        self.stats["items"] += len(q)
+        return len(q)
+
+    def start_feed(self, on_data, on_status):
+        self.on_data, self.on_status = on_data, on_status
+        if self._started:
+            return
+        self._started = True
+
+        def loop():
+            while True:
+                if self.is_active():
+                    try:
+                        self.poll_once()
+                        self.stats["last_error"] = None
+                    except Exception as e:
+                        self.stats["errors"] += 1
+                        self.stats["last_error"] = f"{type(e).__name__}: {e}"[:160]
+                time.sleep(self.poll_sec)
+        threading.Thread(target=loop, name="bot-feed", daemon=True).start()
+
+    def spots(self, underlying_keys):
+        """Last underlying prices the bot streamed (NSE_EQ); never a quote call."""
+        out = {k: self.last[k]["ltp"] for k in underlying_keys if self.last.get(k, {}).get("ltp")}
+        if not out and self._since == 0:
+            try:
+                self.poll_once()                       # first call: fill from a full snapshot
+                out = {k: self.last[k]["ltp"] for k in underlying_keys if self.last.get(k, {}).get("ltp")}
+            except Exception:
+                pass
+        return out
+
+    def poll(self, keys):
+        return {}
+
+    def status_text(self):
+        s = self.status_doc or {}
+        cov = sum(1 for k in self.keys if k in self.last)
+        return (f"bot feed (0 own sockets) · {cov}/{len(self.keys)} tracked instruments streaming · "
+                f"bot shards {len(s.get('shards') or [])} · polls {self.stats['polls']}"
+                + (f" · {self.stats['last_error']}" if self.stats["last_error"] else ""))
+
+
+# ======================================================================
 # Upstox (backup)
 # ======================================================================
 class UpstoxProvider:

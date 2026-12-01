@@ -31,7 +31,7 @@ from collections import deque, defaultdict
 from datetime import datetime, timezone, timedelta
 
 import config
-from trackers.providers import DhanProvider, DhanRestProvider, UpstoxProvider, read_creds
+from trackers.providers import BotFeedProvider, DhanProvider, DhanRestProvider, UpstoxProvider, read_creds
 from trackers import providers as _prov
 from trackers.dhan_pro import DhanPro
 from trackers.feeder_news import FeederNews
@@ -63,7 +63,9 @@ HARD_CAP = 25000
 
 SETTINGS = {
     "TRACKER_ENABLED": True,
-    "trkProvider": "auto",      # auto | dhan_rest | dhan | upstox
+    "trkProvider": "auto",      # auto | botfeed | dhan_rest | dhan | upstox
+    "trkBotFeedUrl": "http://127.0.0.1:3000",   # the bot's localhost feed (read-only snapshot of its own ticks)
+    "trkBotFeedWatch": False,   # ask the bot to put our strikes into its FREE WebSocket slots
                                 # auto = Upstox if token.json works, else dhan_rest (REST, 0 WebSocket, yields
                                 # on rate limits: Dhan's 1/s quote budget is per account, shared with a bot;
                                 # only with dhan.json, never from DHAN_* env vars alone).
@@ -467,7 +469,9 @@ class StockOptionsTracker:
         self.trend = TrendEngine(self.det.get)
         self.providers = providers or {"dhan": DhanProvider(setting("trkDhanConnections")),
                                        "dhan_rest": DhanRestProvider(setting("trkDhanRestPerSec")),
-                                       "upstox": UpstoxProvider(conn)}
+                                       "upstox": UpstoxProvider(conn),
+                                       "botfeed": BotFeedProvider(str(setting("trkBotFeedUrl")),
+                                                                  watch=bool(setting("trkBotFeedWatch")))}
         self.hist = history if history is not None else History(days=setting("trkHistDays"))
         self.ctx = context if context is not None else NseContext()
         self.extra = extra if extra is not None else NseExtra()
@@ -906,6 +910,7 @@ class StockOptionsTracker:
     def choose_provider(self):
         want = str(setting("trkProvider")).lower()
         d, dr, u = self.providers.get("dhan"), self.providers.get("dhan_rest"), self.providers.get("upstox")
+        bf = self.providers.get("botfeed")
         auto_ok = lambda x: x.auto_ok() if hasattr(x, "auto_ok") else x.available()
         second = lambda x: x is not None and hasattr(x, "second") and x.second()
         if want == "upstox" and u:
@@ -914,6 +919,8 @@ class StockOptionsTracker:
             p = d                         # explicit: 5 WebSockets (would bump a bot on the same Dhan id)
         elif want == "auto" and d and second(d) and auto_ok(d):
             p = d                         # auto: the tracker's OWN Dhan account -> 5 WebSockets, all strikes live
+        elif want in ("auto", "botfeed") and bf and bf.available():
+            p = bf                        # auto: the bot's own live feed on localhost (0 sockets, 0 quote calls)
         elif want == "auto" and u and u.available():
             p = u                         # auto: Upstox next — never compete with a Dhan bot for its quote budget
         elif want == "dhan_rest" and dr and dr.available():
@@ -923,7 +930,7 @@ class StockOptionsTracker:
         elif want == "auto" and not dr and d and auto_ok(d):
             p = d                         # (custom provider sets without dhan_rest)
         else:
-            p = u or dr or d
+            p = (bf if want == "botfeed" else None) or u or dr or d
         if hasattr(p, "is_active"):
             p.is_active = self.active
         if p is not self.p:

@@ -1220,12 +1220,13 @@ def test_premarket():
                          ("201", "BBB", exp, 50, "CE", 3, 2, 3, 3, 1000, 0, 5, 50)]))
     hist = History(days=30, cache=fake_hist(days), fetch=False).load(today)
     now = time.time()
+    after = PM.last_close(datetime.now(IST)).timestamp()      # news must be after the last close whatever the clock
 
     class Feeder:
         def list(self, symbol=None, category=None, sentiment=None, since_ts=None, limit=200):
-            items = [{"symbol": "CCC", "symbols": ["CCC"], "ts": now - 3600, "title": "CCC bags Rs 500 cr order", "category": "order",
+            items = [{"symbol": "CCC", "symbols": ["CCC"], "ts": min(now, after + 2), "title": "CCC bags Rs 500 cr order", "category": "order",
                       "sent": 1, "source": "Feeder", "url": ""},
-                     {"symbol": "AAA", "symbols": ["AAA"], "ts": now - 7200, "title": "AAA wins big contract", "category": "order",
+                     {"symbol": "AAA", "symbols": ["AAA"], "ts": min(now, after + 1), "title": "AAA wins big contract", "category": "order",
                       "sent": 1, "source": "Feeder", "url": ""}]
             return [i for i in items if since_ts is None or i["ts"] >= since_ts]
 
@@ -1365,6 +1366,86 @@ def test_second_dhan_account():
         check("Dhan Pro keeps the main account (Pro plan)", t._dhan_creds()["access_token"] == "bot-token")
     finally:
         P.DHAN_CRED_PATH, P.DHAN_TRACKER_PATH, SET["trkProvider"] = old
+
+
+def test_botfeed():
+    """Option B: prices read from the bot's own Dhan feed on localhost — 0 sockets, 0 quote calls."""
+    class R:
+        def __init__(self, code, doc):
+            self.status_code, self._d = code, doc
+        def json(self):
+            return self._d
+        def raise_for_status(self):
+            if self.status_code != 200:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class FakeHttp:
+        def __init__(self):
+            self.up, self.calls, self.watched = True, [], None
+        def get(self, url, params=None, **k):
+            self.calls.append((url, params))
+            if not self.up:
+                raise ConnectionError("bot not running")
+            if url.endswith("/api/feed/status"):
+                return R(200, {"shards": [{"subscribed": 4500}] * 5, "spare": 2500})
+            since = (params or {}).get("since", 0)
+            items = [{"securityId": 501, "segment": "NSE_FNO", "ltp": 95.5, "ltt": 1764560100, "volume": 1200,
+                      "oi": 3000, "oiHigh": 3100, "oiLow": 2900, "avgPrice": 94.1, "prevClose": 80, "bid": 95.4,
+                      "ask": 95.6, "bidQty": 50, "askQty": 75, "tbq": 900, "tsq": 700},
+                     {"securityId": 77, "segment": "NSE_EQ", "ltp": 1520.25},
+                     {"segment": "NSE_FNO", "ltp": 1}] if since == 0 else []
+            return R(200, {"now": 1764560100500, "items": items})
+        def post(self, url, json=None, **k):
+            self.watched = json
+            return R(200, {"added": len(json["ids"]), "free": 100})
+
+    h = FakeHttp()
+    b = P.BotFeedProvider("http://127.0.0.1:3000/", http=h, watch=True)
+    check("botfeed: available when the bot answers /api/feed/status", b.available() and b.status_doc["spare"] == 2500)
+    q = P.BotFeedProvider.parse(h.get("x/api/feed/snapshot", params={"since": 0}).json())
+    f = q.get("NSE_FNO|501") or {}
+    check("botfeed: bot fields map to tracker fields (oiHigh->oi_hi, avgPrice->vwap, prevClose->prev_close ...)",
+          f.get("ltp") == 95.5 and f.get("oi_hi") == 3100 and f.get("oi_lo") == 2900 and f.get("vwap") == 94.1
+          and f.get("prev_close") == 80 and f.get("bid_qty") == 50 and f.get("tsq") == 700 and len(q) == 2)
+    got = []
+    b.on_data = lambda k, f, ts: got.append(k)
+    n1 = b.poll_once()
+    n2 = b.poll_once()
+    check("botfeed: incremental snapshots (since=<bot now>) push ticks to the tracker",
+          n1 == 2 and n2 == 0 and "NSE_FNO|501" in got and h.calls[-1][1]["since"] == 1764560100500)
+    check("botfeed: underlying spot from the bot's last tick, never a quote call",
+          b.spots(["NSE_EQ|77", "NSE_EQ|99"]) == {"NSE_EQ|77": 1520.25} and b.poll(["NSE_FNO|501"]) == {})
+    b.set_subscription({"NSE_FNO|501", "NSE_FNO|502", "NSE_EQ|77"})
+    check("botfeed watch: only F&O ids sent, into the bot's free slots",
+          h.watched["segment"] == "NSE_FNO" and sorted(h.watched["ids"]) == [501, 502])
+    calls = len([c for c in h.calls if c[0].endswith("status")])
+    b.set_subscription({"NSE_FNO|503"})
+    check("botfeed watch: throttled (not every rebalance)", sorted(h.watched["ids"]) == [501, 502])
+    check("botfeed: status cached (no status call per tick)", b.available() and len([c for c in h.calls if c[0].endswith("status")]) == calls)
+    b.keys = {"NSE_FNO|501", "NSE_FNO|999"}
+    check("botfeed: coverage shown in status", "1/2" in b.status_text() and "0 own sockets" in b.status_text())
+
+    old = SET["trkProvider"]
+    try:
+        SET["trkProvider"] = "auto"
+        up = FakeProvider(); up.available = lambda: True
+        d = P.DhanProvider(creds={"client_id": "1100", "access_token": "x"}); d.start_feed = lambda *a: None
+        h2 = FakeHttp()
+        bf = P.BotFeedProvider(http=h2); bf.start_feed = lambda *a: None
+        t = T.StockOptionsTracker(None, FakeNews(), detector=T.Detector(get=lambda k: SET[k]),
+                                  providers={"dhan": d, "upstox": up, "botfeed": bf}, history=False, context=False,
+                                  extra=False, pro=False, feeder=False, results=False)
+        check("auto: bot feed preferred over Upstox when the bot is up (no Dhan WS on the bot's id)",
+              t.choose_provider() is bf and "dhan" not in t._feeds_started)
+        h2.up = False
+        bf._ok_t = 0
+        check("auto: bot down -> falls back (Upstox), still no Dhan WS", t.choose_provider() is up and "dhan" not in t._feeds_started)
+        SET["trkProvider"] = "botfeed"
+        bf._ok_t = 0
+        check("explicit botfeed while the bot is down: stays on botfeed (shows 'not connected', no other feed)",
+              t.choose_provider() is bf)
+    finally:
+        SET["trkProvider"] = old
 
 
 def test_alert_audit_fixes():
@@ -1639,7 +1720,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_moveboard, test_archive, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_moveboard, test_archive, test_second_dhan_account, test_botfeed, test_alert_audit_fixes, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)
