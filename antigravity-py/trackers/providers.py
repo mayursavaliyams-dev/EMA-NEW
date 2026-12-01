@@ -755,18 +755,41 @@ class BotFeedProvider(DhanProvider):
         keys = set(keys)
         d = {"added": len(keys - self.keys), "removed": len(self.keys - keys)}
         self.keys = keys
-        if self.watch and time.time() - self._t_watch > 170:
-            self._t_watch = time.time()
-            fno = [k for k in keys if k.startswith("NSE_FNO|") and k.split("|", 1)[1].isdigit()]
+        self.sync_watch()
+        return d
+
+    def watch_on(self):
+        w = self.watch
+        return bool(w() if callable(w) else w)
+
+    def sync_watch(self):
+        """Send our extras list to the bot (every ~170 s while on). Switching the setting OFF sends an
+        empty list at once (the bot drops our extras, no restart); ON again sends the list at once."""
+        on = self.watch_on()
+        changed = on != getattr(self, "_watch_was", None)
+        if not on and not changed:
+            return
+        if on and not changed and time.time() - self._t_watch <= 170:
+            return
+        self._watch_was = on
+        self._t_watch = time.time()
+        ids = []
+        if on:
+            fno = [k for k in self.keys if k.startswith("NSE_FNO|") and k.split("|", 1)[1].isdigit()]
             fno.sort(key=lambda k: (self.rank(k), k))        # nearest-the-money first: they get the free slots
             ids = [int(k.split("|", 1)[1]) for k in fno[:self.WATCH_CAP]]
-            try:
-                r = self._bh.post(self.base + "/api/feed/watch", json={"segment": "NSE_FNO", "ids": ids}, timeout=10)
-                self.stats["watch"] = (r.json() if r.status_code == 200 else
-                                       "extras switched off on the bot (409)" if r.status_code == 409 else f"HTTP {r.status_code}")
-            except Exception as e:
-                self.stats["watch"] = f"{type(e).__name__}"
-        return d
+        if not on and not getattr(self, "_watch_sent", False):
+            return                                            # nothing was ever sent: nothing to clear
+        try:
+            r = self._bh.post(self.base + "/api/feed/watch", json={"segment": "NSE_FNO", "ids": ids}, timeout=10)
+            self._watch_sent = bool(ids)
+            self.stats["watch"] = (r.json() if r.status_code == 200 else
+                                   "extras switched off on the bot (409)" if r.status_code == 409 else f"HTTP {r.status_code}")
+            self.stats["watch_on"] = on
+            self.stats["watch_changed_at"] = time.strftime("%H:%M:%S") if changed else self.stats.get("watch_changed_at")
+        except Exception as e:
+            self.stats["watch"] = f"{type(e).__name__}"
+            self._watch_was = None                            # retry on the next poll
 
     @classmethod
     def parse(cls, doc):
@@ -823,6 +846,8 @@ class BotFeedProvider(DhanProvider):
                 if self.is_active():
                     try:
                         self.poll_once()
+                        if self.keys:
+                            self.sync_watch()       # a setting change takes effect within one poll (2 s)
                         self.stats["last_error"] = None
                     except Exception as e:
                         self.stats["errors"] += 1

@@ -473,7 +473,7 @@ class StockOptionsTracker:
                                        "dhan_rest": DhanRestProvider(setting("trkDhanRestPerSec")),
                                        "upstox": UpstoxProvider(conn),
                                        "botfeed": BotFeedProvider(str(setting("trkBotFeedUrl")),
-                                                                  watch=bool(setting("trkBotFeedWatch")))}
+                                                                  watch=lambda: bool(setting("trkBotFeedWatch")))}
         self.hist = history if history is not None else History(days=setting("trkHistDays"))
         self.ctx = context if context is not None else NseContext()
         self.extra = extra if extra is not None else NseExtra()

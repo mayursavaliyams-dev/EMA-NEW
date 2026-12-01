@@ -1431,6 +1431,19 @@ def test_botfeed():
     b._t_watch = 0
     b.set_subscription({f"NSE_FNO|{i}" for i in range(1, 12001)})
     check("botfeed watch: at most 10,000 extras (the bot's cap)", len(h.watched["ids"]) == 10000)
+    flag = {"on": True}
+    b.watch = lambda: flag["on"]
+    b._watch_was = True
+    flag["on"] = False
+    b.sync_watch()
+    check("botfeed watch switched OFF (setting, no restart): empty list sent at once -> bot drops our extras",
+          h.watched == {"segment": "NSE_FNO", "ids": []} and b.stats["watch_on"] is False)
+    h.watched = "untouched"
+    b.sync_watch()
+    check("botfeed watch OFF: nothing re-sent while it stays off", h.watched == "untouched")
+    flag["on"] = True
+    b.sync_watch()
+    check("botfeed watch back ON: full list sent at once (not after 170 s)", isinstance(h.watched, dict) and len(h.watched["ids"]) == 10000)
     h.live, b._ok_t = False, 0
     check("botfeed: bot up but its feed not started (before the session) -> not used", not b.available())
 
