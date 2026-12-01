@@ -404,6 +404,17 @@ def tracker_feeder(symbol: str = "", category: str = "", sentiment: str = "", ho
     return {"status": f.status(), "items": f.list(symbol or None, category or None, sentiment or None, since, min(limit, 1000))}
 
 
+@app.get("/api/tracker/premarket")
+def tracker_premarket(refresh: int = 0):
+    """Morning findings: order news since the last close, 5-day OI big-player entries, overnight news,
+    ranked watchlist. Built at 05:00 and 08:45 IST; refresh=1 builds it now."""
+    try:
+        rep = tracker.premarket_report() if refresh else tracker.premarket_latest()
+    except Exception as e:
+        return JSONResponse({"error": f"{type(e).__name__}: {e}"[:200]}, status_code=500)
+    return rep or {"generated": None, "watchlist": [], "orders": [], "oi_entry": [], "news": [], "counts": {}}
+
+
 @app.get("/api/tracker/results")
 def tracker_results():
     """Latest quarterly results (revenue, net profit, EPS, QoQ / YoY) of the F&O stocks, from NSE XBRL."""

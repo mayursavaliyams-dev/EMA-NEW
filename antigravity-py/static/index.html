@@ -235,6 +235,7 @@
   <div class="trk-top">
     <nav class="trk-nav" id="trk-nav">
       <button data-pg="home">🏠 Dashboard</button>
+      <button data-pg="morning">🌅 Morning</button>
       <button data-pg="chain">🔗 Option Chain</button>
       <button data-pg="alerts">🚨 Alerts <span class="cnt" id="cnt-alerts"></span></button>
       <button data-pg="movers">📈 Top Strikes</button>
@@ -269,6 +270,30 @@
       <div class="panel"><div class="ph"><span>▼ આજે સૌથી વધુ ઘટેલા stocks</span><a class="more" onclick="trkGo('stocks')">બધા જુઓ →</a></div><table id="dash-dn"></table></div>
       <div class="panel"><div class="ph"><span>🚨 છેલ્લા alerts</span><a class="more" onclick="trkGo('alerts')">બધા જુઓ →</a></div><div id="dash-al" style="padding:6px 10px"></div></div>
       <div class="panel"><div class="ph"><span>🧭 ચાલુ trends</span><a class="more" onclick="trkGo('trends')">બધા જુઓ →</a></div><table id="dash-tr"></table></div>
+    </div>
+  </section>
+
+  <!-- 🌅 Morning findings (05:00 / 08:45) -->
+  <section class="trk-pg" data-pg="morning">
+    <div class="pg-h">🌅 Morning findings <span id="pm-head">— રોજ સવારે 05:00 અને 08:45 એ જાતે બને છે</span>
+      <button class="tg" style="margin-left:8px" onclick="renderMorning(true)">🔄 હમણાં ફરી બનાવો</button></div>
+    <div class="panel">
+      <div class="ph"><span>⭐ આજનું watchlist — news + 5 દિવસનો OI ભેગા કરીને score (1-10)</span></div>
+      <div class="ex"><b>Score</b> = news ની તાકાત (order / results / deal વધુ વજન) + 5 દિવસમાં મોટા ખેલાડીનું OI entry. બંને એક જ દિશામાં હોય તો <b>✓ same</b> બોનસ. Row ક્લિક = Option Chain.</div>
+      <div class="tw"><table id="pm-watch"></table></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><span>🐋 5 દિવસમાં OI નો અસામાન્ય વધારો — મોટા ખેલાડીની entry</span></div>
+      <div class="ex">Futures OI 5 દિવસમાં +15% (અથવા CALL/PUT OI +40%) અને સતત 3+ દિવસ વધ્યું. <b class="down">UNEXPLAINED</b> = એ 5 દિવસમાં આ stock ના કોઈ news મળ્યા નથી, એટલે positions news પહેલાં બન્યા. LB/SC = તેજી તરફ, SB/LU = મંદી તરફ. જમણે = કયા strikes માં OI બંધાયું.</div>
+      <div class="tw"><table id="pm-oi"></table></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><span>📦 Orders, deals, results — ગઈકાલના close થી અત્યાર સુધી</span><span class="hl-badge" id="pm-since"></span></div>
+      <div class="trk-news" id="pm-orders" style="padding:6px 12px"></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><span>📰 બધા F&amp;O news — ગઈકાલના close થી રાત અને સવાર સુધી</span></div>
+      <div class="trk-news" id="pm-news" style="padding:6px 12px"></div>
     </div>
   </section>
 
@@ -856,7 +881,7 @@ const TRK_LBL={TRACKER_ENABLED:'Tracker on',trkResultsEnabled:'Quarterly results
   trkIvSpikePts:'IV spike (pts)',trkIvWindowMin:'IV window (min)',trkTrendBarMin:'Trend candle (min)',trkTrendMinBars:'Trend warm-up candles',trkTrendGreen:'Trend: candles in a row',
   trkTrendMinPct:'Trend min move % (option)',trkTrendMinPctStock:'Trend min move % (stock)',trkMwplAlertPct:'MWPL alert %',trkDelivMult:'Delivery alert: qty ×',trkDelivPctAbove:'Delivery alert: % above avg',trkDealAlerts:'Bulk/block deal alerts',trkTelegramKinds:'Telegram: alert kinds',trkFutPricePct:'Futures buildup: price %',trkFutOiPct:'Futures buildup: OI %',trkBasisMinPct:'Basis flip min %',trkPcrShift:'PCR shift alert',trkStraddlePct:'Straddle expansion %',trkOrbMin:'Opening range (min)',trkAtlAlerts:'All-time LOW alerts',trkAthMaxDistPct:'ATH alert: max dist % from spot',trkHistDays:'History days',
   trkCooldownMin:'Cooldown (min)',trkNewsLookbackMin:'News before (min)',trkNewsAfterMin:'News after (min)',trkRebalanceMin:'Re-centre ATM (min)',trkQuotePollSec:'REST poll (sec)',trkAlwaysOn:'Run off-hours'};
-const KIND={PRICE:'Premium',OI:'OI',VOLUME:'Volume burst',UNUSUAL:'Unusual Vol/OI',IV:'IV',ATH:'All-time HIGH',ATL:'All-time LOW',TREND:'Trend START',TREND_END:'Trend END',BAN:'F&O BAN',MWPL:'MWPL',OI_SHIFT:'OI wall shift',MAXPAIN:'Max pain shift',EXP_MOVE:'Expected move break',DELIVERY:'Delivery',DEAL:'Bulk/Block deal',FII:'FII/DII',FUT_BUILDUP:'Futures buildup',BASIS:'Futures basis flip',PCR:'PCR shift',STRADDLE:'Straddle expansion',ORB:'Opening-range breakout'};
+const KIND={PRE_NEWS_OI:'🐋 OI before news',PRICE:'Premium',OI:'OI',VOLUME:'Volume burst',UNUSUAL:'Unusual Vol/OI',IV:'IV',ATH:'All-time HIGH',ATL:'All-time LOW',TREND:'Trend START',TREND_END:'Trend END',BAN:'F&O BAN',MWPL:'MWPL',OI_SHIFT:'OI wall shift',MAXPAIN:'Max pain shift',EXP_MOVE:'Expected move break',DELIVERY:'Delivery',DEAL:'Bulk/Block deal',FII:'FII/DII',FUT_BUILDUP:'Futures buildup',BASIS:'Futures basis flip',PCR:'PCR shift',STRADDLE:'Straddle expansion',ORB:'Opening-range breakout'};
 const flt=(id,items,cur,fn)=>{$(id).innerHTML=items.map(([v,l])=>`<button data-v="${v}" class="${v===cur?'on':''}">${l}</button>`).join(' ');
   $(id).querySelectorAll('button').forEach(b=>b.onclick=()=>{$(id).querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));fn(b.dataset.v);});};
 flt('trk-flt',[['','All'],['NEWS-MATCH','News match'],['UNEXPLAINED','Unexplained'],['NEWS-AFTER','News after'],['INFO','Context/EOD']],'',v=>{TRK_FLT=v;renderTracker();});
@@ -1105,6 +1130,32 @@ async function renderFeederData(){
   if(Date.now()-FD_T<30000) return; FD_T=Date.now();
   FD=await j('/api/tracker/feeder?hours=36&limit=600'); renderFeeder();
 }
+// ---- 🌅 morning findings ----
+let PM=null, PM_T=0;
+const dirB=d=>d==='UP'?'<b class="up">▲ UP</b>':d==='DOWN'?'<b class="down">▼ DOWN</b>':'<span class="flat">–</span>';
+const sentB=s=>s>0?'<span class="badge b-NEWS-MATCH">🟢</span>':s<0?'<span class="badge b-NEG">🔴</span>':'<span class="hl-badge">⚪</span>';
+const newsLine=n=>`<div style="margin-bottom:4px">${sentB(n.sent)} <span class="hl-badge">${esc(n.time)} · ${esc(n.category)}</span> <b style="cursor:pointer" onclick="trkPickSym('${esc(n.symbol)}')">${esc(n.symbol)}</b> ${n.url?`<a href="${safeUrl(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a>`:esc(n.title)} <span class="hl-badge">${esc(n.source||'')}</span></div>`;
+async function renderMorning(refresh){
+  if(!refresh&&PM&&Date.now()-PM_T<120000) return;
+  if(refresh) $('pm-head').textContent='— બનાવી રહ્યો છું…';
+  PM=await j('/api/tracker/premarket'+(refresh?'?refresh=1':'')); PM_T=Date.now();
+  const c=PM.counts||{};
+  $('pm-head').innerHTML=PM.generated?`— બન્યું ${esc(PM.generated)} · news ${c.news||0} · orders/deals/results ${c.orders||0} · OI entry ${c.oi_entry||0} (UNEXPLAINED ${c.oi_unexplained||0})`:'— હજી બન્યું નથી (05:00 એ બનશે, અથવા "હમણાં ફરી બનાવો")';
+  $('pm-since').textContent=PM.since?`${PM.since} થી`:'';
+  $('pm-watch').innerHTML='<thead><tr><th>Score</th><th>Stock</th><th>Dir</th><th>News</th><th>🟢/🔴</th><th>Type</th><th>OI entry</th><th>Why (OI)</th></tr></thead><tbody>'+
+    ((PM.watchlist||[]).map(r=>`<tr onclick="trkPickSym('${esc(r.symbol)}')" style="cursor:pointer"><td><b style="color:${r.score>=7?'var(--buy)':r.score>=4?'var(--warn)':'var(--mut)'}">${r.score}</b></td>
+      <td><b>${esc(r.symbol)}</b></td><td>${dirB(r.dir)}</td><td>${r.news}</td><td><span class="up">${r.pos}</span>/<span class="down">${r.neg}</span></td>
+      <td class="hl-badge">${esc((r.categories||[]).join(', '))}</td>
+      <td>${r.oi_entry?(r.oi_unexplained?'<span class="badge b-NEG">🐋 UNEXPLAINED</span>':'<span class="badge b-VOLUME">🐋 OI</span>'):''}${r.agree?' <span class="badge b-NEWS-MATCH">✓ same</span>':''}${r.pre_news_build?' <span class="badge b-NEWS-MATCH" title="OI built in the 5 days before this news">🐋→📰</span>':''}</td>
+      <td style="white-space:normal;min-width:260px" class="hl-badge">${esc(r.oi_why||'')}</td></tr>`).join('')||'<tr><td colspan="8" class="hl-badge">હજી કંઈ નથી</td></tr>')+'</tbody>';
+  $('pm-oi').innerHTML='<thead><tr><th>Score</th><th>Stock</th><th>Dir</th><th>Fut OI 5d</th><th>CALL OI 5d</th><th>PUT OI 5d</th><th>Price 5d</th><th>News 5d</th><th>Why</th><th>OI built at</th></tr></thead><tbody>'+
+    ((PM.oi_entry||[]).map(e=>`<tr onclick="trkPickSym('${esc(e.symbol)}')" style="cursor:pointer"><td><b>${e.score}</b></td><td><b>${esc(e.symbol)}</b> ${e.unexplained?'<span class="badge b-NEG">UNEXPLAINED</span>':''}</td>
+      <td>${dirB(e.dir)}</td><td>${pc(e.fut_oi_5d)}</td><td>${pc(e.ce_oi_5d)}</td><td>${pc(e.pe_oi_5d)}</td><td>${pc(e.price_5d)}</td><td>${e.news_5d}</td>
+      <td style="white-space:normal;min-width:260px" class="hl-badge">${esc(e.why)}</td>
+      <td class="hl-badge">${(e.strikes||[]).map(s=>`<span class="${s.opt==='CE'?'ce':'pe'}">${s.strike}${s.opt}</span> ${sg(s.oi_chg)}`).join('<br>')}</td></tr>`).join('')||'<tr><td colspan="10" class="hl-badge">5 દિવસમાં કોઈ મોટો OI entry નથી</td></tr>')+'</tbody>';
+  $('pm-orders').innerHTML=(PM.orders||[]).map(newsLine).join('')||'<div class="hl-badge">ગઈકાલના close થી કોઈ order / deal / result નથી</div>';
+  $('pm-news').innerHTML=(PM.news||[]).map(newsLine).join('')||'<div class="hl-badge">news નથી</div>';
+}
 // ---- quarterly results (NSE XBRL): revenue / net profit / EPS with QoQ and YoY ----
 let RES={rows:[],status:null}, RES_T=0, RES_SORT='filed', RES_DESC=true, RES_F='';
 flt('res-flt',[['','All'],['NEW','NEW (24h)'],['UP','Profit ▲'],['DOWN','Profit ▼']],'',v=>{RES_F=v;renderResultsTable();});
@@ -1232,7 +1283,7 @@ async function renderTracker(){
   if($('trk-sym').options.length!==syms.length){ $('trk-sym').innerHTML=syms.map(s=>`<option>${esc(s)}</option>`).join(''); $('trk-syms').innerHTML=syms.map(s=>`<option value="${esc(s)}">`).join(''); }
   $('trk-sym').value=TRK_SYM;
   await Promise.all([P==='home'?renderDash():null, P==='chain'?renderLadder():null, P==='chain'&&(first||!$('trk-sdays').innerHTML)?renderStockHist():null,
-    P==='trends'?renderTrends():null, P==='multiday'?renderHistory():null, P==='market'?renderMarket():null, P==='sectors'?renderSectors():null, P==='results'?renderResults():null]);
+    P==='trends'?renderTrends():null, P==='multiday'?renderHistory():null, P==='market'?renderMarket():null, P==='sectors'?renderSectors():null, P==='results'?renderResults():null, P==='morning'?renderMorning():null]);
 }
 // ---- chart: candles + VWAP + volume + OI ----
 $('trk-ch-tf').innerHTML=['1','5','15','60'].map(v=>`<button data-v="${v}" class="${v==='1'?'on':''}">${v}m</button>`).join('');

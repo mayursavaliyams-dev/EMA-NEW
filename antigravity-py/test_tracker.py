@@ -1200,6 +1200,67 @@ def test_iv_greeks_and_spike():
           not any(a["kind"] == "IV" and a["symbol"] == "STK5" for a in t.alerts))
 
 
+def test_premarket():
+    """Morning findings: last close, orders since then, 5-day OI big-player entry, ranked watchlist."""
+    from trackers import premarket as PM
+    tue5 = datetime(2026, 12, 1, 5, 0, tzinfo=IST)
+    mon5 = datetime(2026, 11, 30, 5, 0, tzinfo=IST)
+    check("premarket: 'since' = previous weekday 15:30 (Monday morning -> Friday)",
+          PM.last_close(tue5).strftime("%a %H:%M") == "Mon 15:30" and PM.last_close(mon5).strftime("%a %d") == "Fri 27")
+    today = datetime.now(IST).date()
+    exp = (datetime.now(IST) + timedelta(days=25)).strftime("%Y-%m-%d")
+    ds = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in (7, 6, 5, 4, 3, 2, 1)]
+    days = []
+    for i, d in enumerate(ds):     # AAA: futures OI +8% a day (long build-up), BBB: flat
+        days.append((d, [("901", "AAA", exp, 0, "FUT", 0, 0, 100 + i, 99 + i, int(10000 * 1.08 ** i), int(10000 * 1.08 ** i * 0.07), 50, 100 + i),
+                         ("101", "AAA", exp, 100, "CE", 5, 4, 5, 4, 1000, 10, 5, 100 + i),
+                         ("902", "BBB", exp, 0, "FUT", 0, 0, 50, 50, 5000, 0, 5, 50),
+                         ("201", "BBB", exp, 50, "CE", 3, 2, 3, 3, 1000, 0, 5, 50)]))
+    hist = History(days=30, cache=fake_hist(days), fetch=False).load(today)
+    now = time.time()
+
+    class Feeder:
+        def list(self, symbol=None, category=None, sentiment=None, since_ts=None, limit=200):
+            items = [{"symbol": "CCC", "symbols": ["CCC"], "ts": now - 3600, "title": "CCC bags Rs 500 cr order", "category": "order",
+                      "sent": 1, "source": "Feeder", "url": ""},
+                     {"symbol": "AAA", "symbols": ["AAA"], "ts": now - 7200, "title": "AAA wins big contract", "category": "order",
+                      "sent": 1, "source": "Feeder", "url": ""}]
+            return [i for i in items if since_ts is None or i["ts"] >= since_ts]
+
+    class Tr:
+        pass
+    tr = Tr()
+    tr.feeder, tr.pro, tr.results, tr.hist = Feeder(), None, None, hist
+    tr.feeder_names = lambda: {"AAA": "AAA LTD", "BBB": "BBB LTD", "CCC": "CCC LTD"}
+    rep = PM.build(tr)
+    oi = {e["symbol"]: e for e in rep["oi_entry"]}
+    check("premarket: 5-day futures OI build-up flagged as a big-player entry (BBB flat: not flagged)",
+          "AAA" in oi and "BBB" not in oi and oi["AAA"]["dir"] == "UP" and oi["AAA"]["fut_oi_5d"] >= 15, str(rep["oi_entry"]))
+    check("premarket: orders since the last close listed", {n["symbol"] for n in rep["orders"]} >= {"AAA", "CCC"})
+    w = {r["symbol"]: r for r in rep["watchlist"]}
+    check("premarket: news + OI in the same direction ranks first (✓ same)",
+          rep["watchlist"][0]["symbol"] == "AAA" and w["AAA"]["agree"] and w["AAA"]["score"] > w["CCC"]["score"])
+    tr.feeder = None
+    rep2 = PM.build(tr)
+    check("premarket: OI build-up with no news in 5 days = UNEXPLAINED", rep2["oi_entry"][0]["unexplained"])
+    p = PM.save(rep, os.path.join(TMP, "pm"))
+    check("premarket: saved per day", os.path.exists(p) and json.load(open(p, encoding="utf-8"))["counts"]["oi_entry"] >= 1)
+    check("premarket: news on a stock whose OI built before it is marked 🐋→📰", w["AAA"]["pre_news_build"] and not w["CCC"]["pre_news_build"])
+    # live: the news lands later in the day -> one PRE_NEWS_OI alert for that stock
+    t, _, _ = make()
+    t.premarket = rep2
+    if os.path.exists(T.ONCE_PATH):
+        os.remove(T.ONCE_PATH)
+    t._once, t._once_loaded = {}, False
+    item = {"symbol": "AAA", "symbols": ["AAA"], "ts": time.time(), "title": "AAA bags order worth Rs 900 cr", "category": "order", "sent": 1}
+    n1 = t.pre_news_alerts([item])
+    n2 = t.pre_news_alerts([item, dict(item, title="AAA order follow-up")])
+    t._drain_events()
+    al = [a for a in t.alerts if a["kind"] == "PRE_NEWS_OI"]
+    check("live: news on a 'waiting' stock -> one 🐋 OI-before-news alert (not repeated)",
+          n1 == 1 and n2 == 0 and len(al) == 1 and al[0]["symbol"] == "AAA" and "BEFORE this news" in al[0]["reason"])
+
+
 def test_second_dhan_account():
     """Prices from the tracker's own Dhan account (5 WebSockets), never the bot's; Pro stays on the main one."""
     import importlib.util
@@ -1505,7 +1566,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)

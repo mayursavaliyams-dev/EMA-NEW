@@ -43,6 +43,7 @@ from trackers.trend import TrendEngine
 from trackers import ivcalc
 from trackers.oi_base import OiBaseline
 from trackers.results import Results
+from trackers import premarket
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ALERTS_PATH = os.path.join(config.DATA, "tracker_alerts.json")
@@ -50,6 +51,7 @@ TRENDS_PATH = os.path.join(config.DATA, "tracker_trends.json")
 OIB_DIR = config.DATA                 # oi_base_<provider>.json: the feed's own previous-day OI
 RESULTS_PATH = os.path.join(config.DATA, "results.json")   # quarterly results (NSE XBRL)
 ONCE_PATH = os.path.join(config.DATA, "tracker_once.json")  # once-a-day alerts already sent today
+PREMARKET_DIR = os.path.join(config.DATA, "premarket")       # morning findings, one file per day
 # alerts that compare live prices / OI / volume / IV within the day: held back while the feed warms up
 LIVE_KINDS = {"PRICE", "OI", "VOLUME", "UNUSUAL", "IV", "TREND", "TREND_END", "PCR", "OI_SHIFT", "MAXPAIN",
               "STRADDLE", "ORB", "EXP_MOVE", "FUT_BUILDUP", "BASIS", "ATH", "ATL"}
@@ -577,6 +579,7 @@ class StockOptionsTracker:
             threading.Thread(target=self._feeder_loop, name="trk-feeder", daemon=True).start()
         if self.results:
             threading.Thread(target=self._results_loop, name="trk-results", daemon=True).start()
+        threading.Thread(target=self._premarket_loop, name="trk-premarket", daemon=True).start()
         if self.pro:
             threading.Thread(target=self._pro_fast_loop, name="trk-pro", daemon=True).start()
             threading.Thread(target=self._pro_tech_loop, name="trk-pro-tech", daemon=True).start()
@@ -627,6 +630,7 @@ class StockOptionsTracker:
         add = getattr(self.news, "add_external", None)
         if add and items:
             add(items)
+        self.pre_news_alerts(items)
         return items
 
     def _pro_fast_loop(self):
@@ -686,7 +690,27 @@ class StockOptionsTracker:
         add = getattr(self.news, "add_external", None)
         if add and kept:
             add(kept)
+        self.pre_news_alerts(kept)
         return kept
+
+    def pre_news_alerts(self, items):
+        """News landed on a stock whose OI was building for days BEFORE any news (morning list):
+        the quiet entry is now explained and the stock tends to be hyped at once. One alert per stock/day."""
+        rep = self.premarket_latest() if hasattr(self, "premarket_latest") else None
+        if not rep or not items:
+            return 0
+        if not hasattr(self, "_pre_news_seen") or self._pre_news_day != now_ist().strftime("%Y-%m-%d"):
+            self._pre_news_seen, self._pre_news_day = set(), now_ist().strftime("%Y-%m-%d")
+        n = 0
+        for e, it in premarket.pre_news_hits(rep, items, self._pre_news_seen):
+            if not self._once_today(("PRE_NEWS_OI", e["symbol"])):
+                continue
+            self._events.put({"kind": "PRE_NEWS_OI", "dir": e["dir"], "key": "NEWS|" + e["symbol"], "symbol": e["symbol"],
+                              "from": None, "to": None, "pct": e.get("fut_oi_5d") or max(e.get("ce_oi_5d") or 0, e.get("pe_oi_5d") or 0),
+                              "ts": it.get("ts") or time.time(),
+                              "reason": f"OI was building BEFORE this news — {e['why']}. Now the news: {it.get('title', '')[:160]}"})
+            n += 1
+        return n
 
     def _feeder_loop(self):
         t = 0.0
@@ -726,6 +750,46 @@ class StockOptionsTracker:
                 except Exception as e:
                     self.stats["errors"]["results"] = f"{type(e).__name__}: {e}"[:200]
             self._stop.wait(10)
+
+    # ---------------- morning findings (05:00 / 08:45) ----------------
+    def premarket_report(self, save=True):
+        rep = premarket.build(self)
+        self.premarket = rep
+        if save:
+            try:
+                premarket.save(rep, PREMARKET_DIR)
+            except Exception as e:
+                self.stats["errors"]["premarket"] = f"{type(e).__name__}: {e}"[:200]
+        return rep
+
+    def premarket_latest(self):
+        if getattr(self, "premarket", None):
+            return self.premarket
+        try:                                  # after a restart: the last saved report
+            files = sorted(f for f in os.listdir(PREMARKET_DIR) if f.endswith(".json"))
+            with open(os.path.join(PREMARKET_DIR, files[-1]), encoding="utf-8") as f:
+                self.premarket = json.load(f)
+        except (OSError, ValueError, IndexError):
+            self.premarket = None
+        return self.premarket
+
+    def _premarket_loop(self):
+        """Build the morning findings at 05:00 IST (news since yesterday's close up to night, 5-day OI
+        entries) and again at 08:45 with the overnight news. Any day the PC is on; weekdays only."""
+        done = set()
+        while not self._stop.is_set():
+            n = now_ist()
+            if n.weekday() < 5:
+                for hh, mm in ((5, 0), (8, 45)):
+                    key = (n.strftime("%Y-%m-%d"), hh)
+                    if (n.hour, n.minute) >= (hh, mm) and key not in done and (hh == 8 or (n.hour, n.minute) < (8, 45)):
+                        done.add(key)
+                        try:
+                            self.premarket_report()
+                            self.stats["errors"].pop("premarket", None)
+                        except Exception as e:
+                            self.stats["errors"]["premarket"] = f"{type(e).__name__}: {e}"[:200]
+            self._stop.wait(30)
 
     def active(self):
         return bool(setting("TRACKER_ENABLED")) and (setting("trkAlwaysOn") or market_window())
