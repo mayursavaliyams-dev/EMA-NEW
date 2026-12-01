@@ -1457,6 +1457,58 @@ def test_botfeed():
         SET["trkProvider"] = old
 
 
+def test_bse_filings():
+    """BSE announcements RSS -> F&O symbol via ISIN -> news hub / archive; routine and empty filings dropped."""
+    from trackers import bse_news as B
+    master = os.path.join(TMP, "bse_master.csv")
+    with open(master, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["EXCH_ID", "SEGMENT", "SECURITY_ID", "ISIN", "INSTRUMENT", "UNDERLYING_SECURITY_ID", "UNDERLYING_SYMBOL",
+                    "SYMBOL_NAME", "DISPLAY_NAME", "INSTRUMENT_TYPE", "SERIES"])
+        w.writerow(["BSE", "E", "500325", "INE002A01018", "EQUITY", "", "RELIANCE", "RELIANCE INDUSTRIES LTD.", "", "ES", "A"])
+        w.writerow(["NSE", "E", "2885", "INE002A01018", "EQUITY", "", "RELIANCE", "RELIANCE INDUSTRIES LTD", "", "ES", "EQ"])
+        w.writerow(["BSE", "E", "532540", "INE467B01029", "EQUITY", "", "TCS", "TCS LTD", "", "ES", "A"])
+        w.writerow(["NSE", "E", "11536", "INE467B01029", "EQUITY", "", "TCS", "TCS LTD", "", "ES", "EQ"])
+        w.writerow(["BSE", "E", "999999", "INE999Z01010", "EQUITY", "", "SMALLCO", "SMALL CO LTD", "", "ES", "X"])
+    rss = b"""<?xml version="1.0"?><rss><channel>
+<item><title>Reliance Industries Ltd (500325)</title><link>https://www.bseindia.com/xml-data/corpfiling/AttachLive/aaa-111.pdf</link>
+<scripcode>500325</scripcode><description>Reliance bags order worth Rs 2,000 crore from NTPC</description><pubDate>01-Dec-2026 16:20:00</pubDate></item>
+<item><title>Reliance Industries Ltd (500325)</title><link>https://www.bseindia.com/xml-data/corpfiling/AttachLive/bbb-222.pdf</link>
+<scripcode>500325</scripcode><description>Closure of Trading Window</description><pubDate>01-Dec-2026 16:10:00</pubDate></item>
+<item><title>TCS Ltd (532540)</title><link>https://www.bseindia.com/xml-data/corpfiling/AttachLive/ccc-333.pdf</link>
+<scripcode>532540</scripcode><description>Please refer the enclosed file</description><pubDate>01-Dec-2026 16:05:00</pubDate></item>
+<item><title>Small Co Ltd (999999)</title><link>https://www.bseindia.com/xml-data/corpfiling/AttachLive/ddd-444.pdf</link>
+<scripcode>999999</scripcode><description>Small Co wins order</description><pubDate>01-Dec-2026 16:00:00</pubDate></item>
+</channel></rss>"""
+
+    class R:
+        content = rss
+        def raise_for_status(self):
+            pass
+
+    class H:
+        def get(self, url, **k):
+            return R()
+
+    m = B.isin_map(master, {"RELIANCE", "TCS"})
+    check("bse: scrip code -> NSE symbol through the ISIN (F&O only)", m == {"500325": "RELIANCE", "532540": "TCS"}, str(m))
+    b = B.BseNews(master, http=H())
+    items = b.poll({"RELIANCE", "TCS"})
+    check("bse: order filing kept with time, PDF link and symbol; trading window / 'enclosed file' / non-F&O dropped",
+          len(items) == 1 and items[0]["symbol"] == "RELIANCE" and items[0]["source"] == "BSE"
+          and items[0]["url"].endswith("aaa-111.pdf") and items[0]["time"].startswith("2026-12-01T16:20"), str(items))
+    check("bse: next poll returns only new filings", b.poll({"RELIANCE", "TCS"}) == [])
+
+    t, p, n = make()
+    t.bse = B.BseNews(master, http=H())
+    t.feeder_names = lambda: {"RELIANCE": "RELIANCE INDUSTRIES", "TCS": "TCS"}
+    stored = []
+    t.news.add_filings = lambda items: stored.extend(items)
+    got = t.bse_once()
+    check("bse in tracker: filing tagged 'order' and handed to the news hub", got and got[0]["category"] == "order"
+          and stored and stored[0]["id"] == got[0]["id"], str(got))
+
+
 def test_alert_audit_fixes():
     """30-11 audit of 2,000 live alerts: start-up burst, '?' symbol, repeated once-a-day alerts."""
     t, p, n = make()
@@ -1729,7 +1781,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_moveboard, test_archive, test_second_dhan_account, test_botfeed, test_alert_audit_fixes, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_premarket, test_moveboard, test_archive, test_second_dhan_account, test_botfeed, test_bse_filings, test_alert_audit_fixes, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)

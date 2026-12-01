@@ -47,6 +47,7 @@ from trackers import premarket
 from trackers.archive import Archive
 from trackers.moveboard import MoveBoard
 from trackers.feeder_news import NewsFilter
+from trackers.bse_news import BseNews
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ALERTS_PATH = os.path.join(config.DATA, "tracker_alerts.json")
@@ -75,6 +76,7 @@ SETTINGS = {
     "trkDhanRestPerSec": 0.3,   # low on purpose: the 1/s quote budget is shared with any bot on the same Dhan id
     "trkProEnabled": True,      # Dhan Pro plan: news with sentiment, market movers, technical indicators
     "trkProNewsSec": 60,        # Dhan news poll (latest 50 headlines)
+    "trkBseSec": 180,           # BSE announcements RSS (official filings, day and night)
     "trkProMoversSec": 120,     # Dhan market movers poll (9 lists)
     "trkProTechMin": 5,         # technical indicators for every F&O stock, every N minutes
     "trkProTechTf": 15,
@@ -462,7 +464,7 @@ def _fmt(v):
 
 class StockOptionsTracker:
     def __init__(self, conn, news, universe=None, detector=None, providers=None, history=None, context=None, extra=None,
-                 pro=None, feeder=None, results=None):
+                 pro=None, feeder=None, results=None, bse=None):
         self.conn, self.news = conn, news
         self.u = universe or Universe()
         self.det = detector or Detector()
@@ -481,6 +483,8 @@ class StockOptionsTracker:
         self._feeder_names = {}           # symbol -> company name (also outside market hours)
         # quarterly results (revenue / net profit / EPS) from NSE's XBRL filings; False = off (tests)
         self.results = results if results is not None else Results(RESULTS_PATH, news=self.news)
+        # BSE announcements (official filings) mapped to F&O symbols through the ISIN; False = off (tests)
+        self.bse = bse if bse is not None else BseNews(DhanProvider.MASTER_PATH)
         self._pro_sid = {}                # symbol -> Dhan security id (for technical data)
         self._pro_sid_day = None
         self.anal = {}                    # symbol -> live analytics (max pain, GEX, skew, expected move, IV rank)
@@ -591,6 +595,8 @@ class StockOptionsTracker:
         if self.results:
             threading.Thread(target=self._results_loop, name="trk-results", daemon=True).start()
         threading.Thread(target=self._premarket_loop, name="trk-premarket", daemon=True).start()
+        if self.bse:
+            threading.Thread(target=self._bse_loop, name="trk-bse", daemon=True).start()
         if self.pro:
             threading.Thread(target=self._pro_fast_loop, name="trk-pro", daemon=True).start()
             threading.Thread(target=self._moves_loop, name="trk-moves", daemon=True).start()
@@ -651,6 +657,29 @@ class StockOptionsTracker:
         self._archive("news", items)
         self.pre_news_alerts(items)
         return items
+
+    def bse_once(self):
+        """New BSE filings of F&O stocks -> news hub (next to NSE filings), archive, pre-news OI check."""
+        fo = set(self.feeder_names()) or set(self.u.stocks)
+        items = self.bse.poll(fo or None)
+        for i in items:
+            i["category"] = NewsFilter.category(i.get("summary") or i.get("title") or "")
+        add = getattr(self.news, "add_filings", None)
+        if add and items:
+            add(items)
+        self._archive("news", items)
+        self.pre_news_alerts(items)
+        return items
+
+    def _bse_loop(self):
+        while not self._stop.is_set():
+            try:
+                self.bse_once()
+                self.stats["errors"].pop("bse", None)
+            except Exception as e:
+                self.bse.stats["last_error"] = f"{type(e).__name__}: {e}"[:160]
+                self.stats["errors"]["bse"] = self.bse.stats["last_error"]
+            self._stop.wait(max(60, float(setting("trkBseSec"))))
 
     def _pro_fast_loop(self):
         t_news = t_mov = 0.0
@@ -2011,6 +2040,7 @@ class StockOptionsTracker:
                 "oi_base": {k: len(b) for k, b in self._oib.items()},
                 "feeder": self.feeder.status() if self.feeder else None,
                 "results": self.results.status() if self.results else None,
+                "bse": dict(self.bse.stats) if self.bse else None,
                 "stocks_in_master": len(self.u.stocks), "stocks_tracked": len(per),
                 "instruments_tracked": n, "instruments_live": nl, "underlyings_live": len(self.ukeys),
                 "futures_live": len(self.fut_meta),

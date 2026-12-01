@@ -110,6 +110,10 @@ class NewsHub:
             for k in [k for k, v in self._nse_items.items() if v["ts"] < cutoff]:
                 del self._nse_items[k]
 
+    def add_filings(self, items):
+        """Official filings from other exchanges (BSE) -> kept and shown next to the NSE ones."""
+        self._store_nse(items)
+
     def poll_nse(self, force=False):
         if not force and time.time() - self._nse_last < self.nse_ttl:
             return
