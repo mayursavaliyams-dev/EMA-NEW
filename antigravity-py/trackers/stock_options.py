@@ -684,11 +684,18 @@ class StockOptionsTracker:
     def _pro_fast_loop(self):
         t_news = t_mov = 0.0
         while not self._stop.is_set():
-            if self.pro_on():
-                now = time.time()
-                if now - t_news >= setting("trkProNewsSec"):
-                    t_news = now
+            now = time.time()
+            # news day AND night (midnight filings / late headlines; Data API, ~1,440 calls a day at 60 s);
+            # movers only while the market is open
+            news_on = bool(self.pro) and bool(setting("trkProEnabled")) and self.pro.available()
+            every = setting("trkProNewsSec") if self.active() else max(300, setting("trkProNewsSec"))
+            if news_on and now - t_news >= every:
+                t_news = now
+                try:
                     self.pro_news_once()
+                except Exception as e:
+                    self.stats["errors"]["pro_news"] = f"{type(e).__name__}: {e}"[:160]
+            if self.pro_on():
                 if now - t_mov >= setting("trkProMoversSec"):
                     t_mov = now
                     self.pro.poll_movers(*self.pro_expiries())
