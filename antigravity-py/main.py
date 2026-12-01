@@ -389,9 +389,10 @@ def tracker_news(symbol: str = "", hours: float = 24):
         _news_refresh(sym, s.get("name", sym))
         return {"items": news_hub.news_for(sym, s.get("name", sym), since_ts=since, fetch=False)}
     fo = set(tracker.u.stocks) or None
-    items = news_hub.latest_nse(fo) + news_hub.latest_ext(fo)
+    # every source in the window, not only the newest 100 (Feeder's volume used to push Dhan / BSE out)
+    items = news_hub.latest_nse(fo, limit=1000) + news_hub.latest_ext(fo, limit=1000)
     items.sort(key=lambda i: i["ts"], reverse=True)
-    return {"items": [i for i in items if i["ts"] >= since][:150]}
+    return {"items": [i for i in items if i["ts"] >= since][:600]}
 
 
 @app.get("/api/tracker/feeder")
