@@ -28,6 +28,7 @@ T.TRENDS_PATH = os.path.join(TMP, "trends.json")
 T.OIB_DIR = TMP
 T.RESULTS_PATH = os.path.join(TMP, "results.json")
 T.ONCE_PATH = os.path.join(TMP, "once.json")
+P.DHAN_TRACKER_PATH = os.path.join(TMP, "dhan_tracker.json")   # never read the PC's real second account
 SET = dict(T.SETTINGS, trkAlwaysOn=True, trkWarmupMin=0)
 T.setting = lambda k: SET[k]
 IST = T.IST
@@ -581,8 +582,11 @@ def test_dhan_rest():
         check("auto prefers Upstox when token.json works (never competes with a Dhan bot's quote budget)",
               t.choose_provider() is t.providers["upstox"])
         t.providers["upstox"].available = lambda: False
-        check("dhan_rest: without Upstox, auto prefers dhan_rest over Dhan WebSocket (protects the bot's 5 sockets)",
-              SET["trkProvider"] == "auto" and t.choose_provider() is d and "dhan" not in t._feeds_started)
+        check("auto without Upstox and without a second Dhan account: never the bot's account (no WS, no REST)",
+              t.choose_provider() is t.providers["upstox"] and "dhan" not in t._feeds_started and "dhan_rest" not in t._feeds_started)
+        SET["trkProvider"] = "dhan_rest"
+        check("dhan_rest only when asked for (0 WebSocket, protects the bot's 5 sockets)",
+              t.choose_provider() is d and "dhan" not in t._feeds_started)
         t.u.build(d.load_rows())
         t.u.build_futures(d.load_futures())
         t.rebalance()
@@ -1196,6 +1200,39 @@ def test_iv_greeks_and_spike():
           not any(a["kind"] == "IV" and a["symbol"] == "STK5" for a in t.alerts))
 
 
+def test_second_dhan_account():
+    """Prices from the tracker's own Dhan account (5 WebSockets), never the bot's; Pro stays on the main one."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dhan2_login", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "dhan2_login.py"))
+    D2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(D2)
+    check("dhan2 login: TOTP matches RFC 6238 (SHA1, t=59 -> 287082)", D2.totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", at=59) == "287082")
+    main_p, trk_p = os.path.join(TMP, "main_dhan.json"), os.path.join(TMP, "trk_dhan.json")
+    old = P.DHAN_CRED_PATH, P.DHAN_TRACKER_PATH, SET["trkProvider"]
+    try:
+        P.DHAN_CRED_PATH, P.DHAN_TRACKER_PATH, SET["trkProvider"] = main_p, trk_p, "auto"
+        json.dump({"client_id": "1100", "access_token": "bot-token"}, open(main_p, "w"))
+        if os.path.exists(trk_p):
+            os.remove(trk_p)
+        d = P.DhanProvider(); d.start_feed = lambda *a: None
+        dr = P.DhanRestProvider(); dr.start_feed = lambda *a: None
+        up = FakeProvider(); up.available = lambda: False
+        t = T.StockOptionsTracker(None, FakeNews(), detector=T.Detector(get=lambda k: SET[k]),
+                                  providers={"dhan": d, "dhan_rest": dr, "upstox": up}, history=False, context=False, extra=False,
+                                  pro=False, feeder=False, results=False)
+        p0 = t.choose_provider()
+        check("no second account: auto never puts prices on the bot's account (no WS, no quotes)", p0 is up and "dhan" not in t._feeds_started)
+        json.dump({"client_id": "1100", "access_token": "same"}, open(trk_p, "w"))
+        check("second account with the bot's client id is refused", not P.second_account() and t.choose_provider() is up)
+        json.dump({"client_id": "2200", "access_token": "trk-token"}, open(trk_p, "w"))
+        p1 = t.choose_provider()
+        check("second account set up: auto -> Dhan WebSockets on it (all strikes live)",
+              P.second_account() and p1 is d and d.creds()["client_id"] == "2200" and d.creds()["access_token"] == "trk-token")
+        check("Dhan Pro keeps the main account (Pro plan)", t._dhan_creds()["access_token"] == "bot-token")
+    finally:
+        P.DHAN_CRED_PATH, P.DHAN_TRACKER_PATH, SET["trkProvider"] = old
+
+
 def test_alert_audit_fixes():
     """30-11 audit of 2,000 live alerts: start-up burst, '?' symbol, repeated once-a-day alerts."""
     t, p, n = make()
@@ -1468,7 +1505,7 @@ def test_auto_never_dhan_from_env_only():
 if __name__ == "__main__":
     for fn in [test_25000_allocation, test_recentre_and_new_strikes, test_detector, test_volume_burst,
                test_alerts_news_match, test_rest_merge_summary_ladder, test_vwap, test_dhan_packets,
-               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_alert_audit_fixes, test_news_relevance,
+               test_dhan_split, test_dhan_master_csv, test_dhan_websocket_roundtrip, test_dhan_rest, test_dhan_pro, test_oi_baseline, test_feeder, test_results, test_second_dhan_account, test_alert_audit_fixes, test_news_relevance,
                test_history, test_history_in_tracker, test_trend, test_trend_saved_and_alerted,
                test_iv_greeks_and_spike, test_depth_and_context, test_stock_signals, test_futures, test_analytics, test_nse_extra_and_alerts, test_export_api, test_board_fast_topn, test_auto_never_dhan_from_env_only, test_speed]:
         print(fn.__name__)

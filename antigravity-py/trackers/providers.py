@@ -37,7 +37,28 @@ import httpx
 import config
 
 IST = timezone(timedelta(hours=5, minutes=30))
-DHAN_CRED_PATH = os.path.join(config.BASE, "dhan.json")
+DHAN_CRED_PATH = os.path.join(config.BASE, "dhan.json")          # main account (the bot's; Dhan Pro plan)
+# A SECOND Dhan account only for the tracker's prices (its own 5 WebSockets + 1/s quote budget), written
+# by tools/dhan2_login.py. The bot's account is never used for prices when this file is present.
+DHAN_TRACKER_PATH = os.path.join(config.BASE, "dhan_tracker.json")
+
+
+def read_creds(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) else {}
+    except Exception:
+        return {}
+
+
+def second_account():
+    """The tracker's own Dhan account is set up and is NOT the bot's account (client ids differ)."""
+    t = read_creds(DHAN_TRACKER_PATH)
+    if not (t.get("access_token") and t.get("client_id")):
+        return False
+    main = read_creds(DHAN_CRED_PATH)
+    return str(t["client_id"]) != str(main.get("client_id") or "")
 
 
 def _exp_ms(date_str):
@@ -143,15 +164,18 @@ class DhanProvider:
         self._lock = threading.Lock()
 
     # ---------------- credentials ----------------
+    def cred_path(self):
+        """Price feeds use the tracker's own account when it is set up (dhan_tracker.json), else dhan.json."""
+        return DHAN_TRACKER_PATH if second_account() else DHAN_CRED_PATH
+
+    def second(self):
+        """The tracker's own account (dhan_tracker.json, client id differs from the bot's dhan.json)."""
+        return not self._creds and second_account()
+
     def creds(self):
         if self._creds:
             return self._creds
-        c = {}
-        try:
-            with open(DHAN_CRED_PATH, "r", encoding="utf-8") as f:
-                c = json.load(f)
-        except Exception:
-            pass
+        c = read_creds(self.cred_path())
         c.setdefault("client_id", os.environ.get("DHAN_CLIENT_ID", ""))
         c.setdefault("access_token", os.environ.get("DHAN_ACCESS_TOKEN", ""))
         if c.get("access_token") and not c.get("client_id"):
@@ -173,11 +197,7 @@ class DhanProvider:
         account may own them and all 5 Dhan WS connections (a 6th -> error 805 kicks the bot)."""
         if self._creds:
             return self.available()
-        try:
-            with open(DHAN_CRED_PATH, "r", encoding="utf-8") as f:
-                has_file = bool(json.load(f).get("access_token"))
-        except Exception:
-            has_file = False
+        has_file = bool(read_creds(self.cred_path()).get("access_token"))
         return has_file and self.available()
 
     def _h(self):
@@ -488,7 +508,7 @@ class DhanRestProvider(DhanProvider):
 
     def _cred_mtime(self):
         try:
-            return os.path.getmtime(DHAN_CRED_PATH)
+            return os.path.getmtime(self.cred_path())
         except OSError:
             return None
 

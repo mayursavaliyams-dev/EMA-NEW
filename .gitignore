@@ -40,3 +40,6 @@ Thumbs.db
 
 # ---- python venv ----
 .venv/
+
+dhan_tracker.json
+dhan_tracker_login.json

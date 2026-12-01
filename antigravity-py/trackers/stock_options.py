@@ -31,7 +31,8 @@ from collections import deque, defaultdict
 from datetime import datetime, timezone, timedelta
 
 import config
-from trackers.providers import DhanProvider, DhanRestProvider, UpstoxProvider
+from trackers.providers import DhanProvider, DhanRestProvider, UpstoxProvider, read_creds
+from trackers import providers as _prov
 from trackers.dhan_pro import DhanPro
 from trackers.feeder_news import FeederNews
 from trackers.history import History, label as bu_label, LABELS
@@ -582,10 +583,15 @@ class StockOptionsTracker:
 
     # ---------------- Dhan Pro (news / movers / technical) ----------------
     def _dhan_creds(self):
+        """Dhan Pro (news / movers / technical) runs on the MAIN account, which holds the Pro plan;
+        its Data APIs have their own limit, separate from the market-quote budget."""
         for name in ("dhan_rest", "dhan"):
             p = self.providers.get(name)
             if p is not None and hasattr(p, "creds"):
-                return p.creds()
+                if getattr(p, "_creds", None):
+                    return p.creds()                       # explicit wiring (tests)
+                c = read_creds(_prov.DHAN_CRED_PATH)
+                return c if c.get("access_token") else p.creds()
         return {}
 
     def pro_on(self):
@@ -762,16 +768,19 @@ class StockOptionsTracker:
         want = str(setting("trkProvider")).lower()
         d, dr, u = self.providers.get("dhan"), self.providers.get("dhan_rest"), self.providers.get("upstox")
         auto_ok = lambda x: x.auto_ok() if hasattr(x, "auto_ok") else x.available()
+        second = lambda x: x is not None and hasattr(x, "second") and x.second()
         if want == "upstox" and u:
             p = u
         elif want == "dhan" and d:
             p = d                         # explicit: 5 WebSockets (would bump a bot on the same Dhan id)
+        elif want == "auto" and d and second(d) and auto_ok(d):
+            p = d                         # auto: the tracker's OWN Dhan account -> 5 WebSockets, all strikes live
         elif want == "auto" and u and u.available():
-            p = u                         # auto: Upstox first — never compete with a Dhan bot for its quote budget
+            p = u                         # auto: Upstox next — never compete with a Dhan bot for its quote budget
         elif want == "dhan_rest" and dr and dr.available():
             p = dr                        # explicit REST (env vars allowed; yields on any rate limit)
-        elif want == "auto" and dr and auto_ok(dr):
-            p = dr                        # REST only, 0 WebSocket; auto only with dhan.json, never env vars alone
+        elif want == "auto" and dr and second(dr) and auto_ok(dr):
+            p = dr                        # REST on the tracker's own account (0 WebSocket)
         elif want == "auto" and not dr and d and auto_ok(d):
             p = d                         # (custom provider sets without dhan_rest)
         else:
