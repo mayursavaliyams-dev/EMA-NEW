@@ -1220,6 +1220,8 @@ def test_alert_audit_fixes():
     t2, _, _ = make()
     check("once-a-day alerts are remembered across a restart (FII fired twice on 30-11)",
           first and not t2._once_today("FII:2026-11-27") and t2._once_today("BAN:STK5"))
+    check("once-a-day: (symbol, kind) tuple keys are saved too", t2._once_today(("STK5", "MWPL"))
+          and not t2._once_today(("STK5", "MWPL")) and "save" not in t2.stats["errors"])
 
 
 def test_depth_and_context():

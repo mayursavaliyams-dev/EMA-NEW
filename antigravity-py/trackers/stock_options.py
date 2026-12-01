@@ -647,16 +647,25 @@ class StockOptionsTracker:
             self._stop.wait(10)
 
     # ---------------- Feeder.co news ----------------
+    _names_lock = threading.Lock()
+
     def feeder_names(self):
         if self.u.stocks:
             self._feeder_names = {s: v.get("name") or s for s, v in self.u.stocks.items()}
-        elif not self._feeder_names:            # tracker idle (night): read a broker master once
+            return self._feeder_names
+        # tracker idle (night, or no price feed): read a broker master once. One thread at a time: the
+        # Feeder and results threads both start here, and two downloads of the same file collide on
+        # Windows (PermissionError on dhan_master_detailed.csv).
+        with self._names_lock:
+            if self._feeder_names:
+                return self._feeder_names
             for name in ("dhan_rest", "upstox", "dhan"):
                 p = self.providers.get(name)
                 if p is None or not hasattr(p, "load_rows"):
                     continue
                 try:
                     self._feeder_names = {r["symbol"]: r.get("name") or r["symbol"] for r in p.load_rows()}
+                    self.stats["errors"].pop("feeder_master", None)
                     break
                 except Exception as e:
                     self.stats["errors"]["feeder_master"] = f"{type(e).__name__}: {e}"[:200]
@@ -1006,6 +1015,8 @@ class StockOptionsTracker:
         """Once-a-day alerts (FII, BAN, MWPL, delivery, deals ...). Kept on disk, so a restart in the
         day does not send them again (30-11: the FII alert fired at 14:20 and again at 14:24)."""
         d = now_ist().strftime("%Y-%m-%d")
+        if isinstance(k, tuple):                      # callers use (symbol, kind) keys; JSON needs text
+            k = "|".join(map(str, k))
         if not self._once_loaded:
             self._once_loaded = True
             try:
